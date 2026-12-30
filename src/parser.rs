@@ -27,7 +27,7 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             break;
         }
         let start = p.i;
-        let r = if p.is("fn") {
+        let r = if p.is("fn") || p.is("extern") {
             p.func().map(|f| prog.funcs.push(f))
         } else if p.is("struct") {
             p.structure().map(|s| prog.structs.push(s))
@@ -43,7 +43,7 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             if p.i == start {
                 p.i += 1;
             }
-            while !(p.is("fn") || p.is("struct") || p.is("enum") || p.tok() == &Tok::Eof) {
+            while !(p.is("fn") || p.is("extern") || p.is("struct") || p.is("enum") || p.tok() == &Tok::Eof) {
                 p.i += 1;
             }
         }
@@ -124,7 +124,12 @@ impl Parser {
     }
 
     fn func(&mut self) -> Res<Func> {
-        self.bump();
+        let is_extern = self.eat("extern");
+        if is_extern {
+            self.expect("fn", "after `extern`")?;
+        } else {
+            self.bump();
+        }
         let name = self.ident("a function name")?;
         self.expect("(", "after the function name")?;
         let mut params = vec![];
@@ -145,8 +150,8 @@ impl Parser {
         }
         self.expect(")", "after the parameters")?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
-        let body = self.block()?;
-        Ok(Func { name, params, ret, body, end: self.prev() })
+        let body = if is_extern { vec![] } else { self.block()? };
+        Ok(Func { is_extern, name, params, ret, body, end: self.prev() })
     }
 
     fn structure(&mut self) -> Res<Struct> {

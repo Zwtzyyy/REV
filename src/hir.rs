@@ -85,6 +85,7 @@ pub fn moves(structs: &[Struct], ty: &Ty) -> bool {
 }
 
 pub struct Func {
+    pub is_extern: bool,
     pub name: String,
     pub params: Vec<LocalId>,
     pub ret: Ty,

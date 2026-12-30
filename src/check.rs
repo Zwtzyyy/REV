@@ -345,7 +345,23 @@ impl Checker {
                 Access::Own => LocalKind::Own,
             };
             let ty = self.sigs[index].params[i].2.clone();
+            if f.is_extern && !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Str | Ty::Error) {
+                self.err(Diag::new("E0106", p.name.span, "extern functions can only take numbers, `bool`, or `str`"));
+            }
             params.push(self.declare(&p.name, ty, kind));
+        }
+        if f.is_extern {
+            if !matches!(ret, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Str | Ty::Nothing | Ty::Error) {
+                self.err(Diag::new("E0106", f.name.span, "extern functions can only return numbers, `bool`, `str`, or nothing"));
+            }
+            return Func {
+                is_extern: true,
+                name: f.name.name.clone(),
+                params,
+                ret,
+                locals: std::mem::take(&mut self.locals),
+                body: vec![],
+            };
         }
         let body = self.block(&f.body);
         if !is_nothing(&ret) && !always_leaves(&body) {
@@ -354,7 +370,7 @@ impl Checker {
                 .note(f.name.span, format!("promises to return {}", self.show(&ret)));
             self.err(d);
         }
-        Func { name: f.name.name.clone(), params, ret, locals: std::mem::take(&mut self.locals), body }
+        Func { is_extern: false, name: f.name.name.clone(), params, ret, locals: std::mem::take(&mut self.locals), body }
     }
 
     fn find(&self, name: &str) -> Option<LocalId> {

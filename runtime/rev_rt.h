@@ -233,6 +233,16 @@ REV_FN rev_str rev_copy(const char *p, int64_t n) {
     rev_put(&r, p, n);
     return r;
 }
+REV_FN rev_str rev_from_cstr(const char *p) {
+    return p ? rev_copy(p, (int64_t)strlen(p)) : (rev_str){0};
+}
+REV_FN char *rev_to_cstr(rev_str s) {
+    int64_t n = rev_str_len(s);
+    char *p = (char *)rev_alloc(n + 1, 1);
+    if (n) memcpy(p, rev_str_ptr(&s), (size_t)n);
+    p[n] = 0;
+    return p;
+}
 REV_API void rev_add_str(L_rev_str *l, rev_str s) {
     if (l->len == l->cap) {
         int64_t cap = l->cap ? l->cap * 2 : 4;

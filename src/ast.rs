@@ -29,11 +29,12 @@ pub struct Enum {
 
 #[derive(Debug)]
 pub struct Func {
+    pub is_extern: bool,
     pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,
-    /// The closing brace.
+    /// The closing brace (or signature end for `extern fn`).
     pub end: Span,
 }
 

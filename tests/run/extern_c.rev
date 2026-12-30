@@ -1,0 +1,12 @@
+extern fn cos(x: float) -> float
+extern fn atoi(s: str) -> i32
+extern fn strlen(s: str) -> u64
+
+fn main() {
+    print(int(cos(0.0)))
+    print(atoi("42"))
+    print(strlen("hello rev"))
+}
+# expect: 1
+# expect: 42
+# expect: 9

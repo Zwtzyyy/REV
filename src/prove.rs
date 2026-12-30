@@ -167,6 +167,9 @@ impl State {
 
 fn prove_func(f: &Func) -> FuncProof {
     let mut ctx = Prover { f, proof: FuncProof::default() };
+    if f.is_extern {
+        return ctx.proof;
+    }
     let mut state = State::new(f);
     ctx.stmts(&f.body, &mut state);
     ctx.proof

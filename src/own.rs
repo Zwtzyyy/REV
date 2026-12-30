@@ -79,6 +79,9 @@ struct Owner<'a> {
 pub fn check(prog: &Program) -> Vec<Diag> {
     let mut out = vec![];
     for f in &prog.funcs {
+        if f.is_extern {
+            continue;
+        }
         let mut o = Owner {
             structs: &prog.structs,
             f,

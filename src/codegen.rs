@@ -41,11 +41,14 @@ struct Gen<'a> {
     hoisted_unchecked: HashSet<Span>,
     /// Precomputed loop-invariant base expressions, keyed by the `Add` span.
     hoisted_bases: HashMap<Span, (String, LocalId)>,
+    /// Cached `T * restrict` pointers for lists hoisted out of `ForRange` loops.
+    hoisted_ptrs: HashMap<LocalId, String>,
 }
 
 struct HoistResult {
     unchecked: Vec<Span>,
     bases: Vec<Span>,
+    ptrs: Vec<LocalId>,
 }
 
 struct HoistCand<'a> {
@@ -78,6 +81,7 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         pending: vec![],
         hoisted_unchecked: HashSet::new(),
         hoisted_bases: HashMap::new(),
+        hoisted_ptrs: HashMap::new(),
     };
     for (idx, f) in p.funcs.iter().enumerate() {
         g.fp = &proof.funcs[idx];
@@ -87,7 +91,11 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
     g.types();
     let mut heads = String::new();
     for f in &p.funcs {
-        heads += &format!("{};\n", g.signature(f));
+        if !f.is_extern {
+            heads += &format!("{};\n", g.signature(f));
+        } else {
+            heads += &format!("{};\n", g.extern_signature(f));
+        }
     }
     let main = &p.funcs[p.main];
     let start = match main.ret {
@@ -104,7 +112,7 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
 }
 
 fn fn_name(f: &Func) -> String {
-    format!("rv_{}", f.name)
+    if f.is_extern { f.name.clone() } else { format!("rv_{}", f.name) }
 }
 
 fn c_string(s: &str) -> String {
@@ -282,10 +290,11 @@ impl<'a> Gen<'a> {
                 line!(self, "    if (!v->len) return ({n}){{0}};\n    {n} r = new_{n}(v->len);");
                 line!(self, "    for (int64_t i = 0; i < v->len; i++) r.ptr[i] = {};", self.clone_of(item, "v->ptr[i]"));
                 line!(self, "    return r;\n}}");
+                line!(self, "static __attribute__((cold, noinline, unused)) void grow_{n}({n} *v) {{");
+                line!(self, "    int64_t cap = v->cap ? v->cap * 2 : 4;");
+                line!(self, "    v->ptr = rev_grow(v->ptr, v->len, v->cap, cap, sizeof({it}));\n    v->cap = cap;\n}}");
                 line!(self, "REV_FN void push_{n}({n} *v, {it} x) {{");
-                line!(self, "    if (REV_UNLIKELY(v->len == v->cap)) {{");
-                line!(self, "        int64_t cap = v->cap ? v->cap * 2 : 4;");
-                line!(self, "        v->ptr = rev_grow(v->ptr, v->len, v->cap, cap, sizeof({it}));\n        v->cap = cap;\n    }}");
+                line!(self, "    if (REV_UNLIKELY(v->len == v->cap)) grow_{n}(v);");
                 line!(self, "    v->ptr[v->len++] = x;\n}}");
             }
             _ => unreachable!(),
@@ -323,7 +332,23 @@ impl<'a> Gen<'a> {
         format!("static {} {}({params})", self.ty(&f.ret), fn_name(f))
     }
 
+    fn extern_signature(&mut self, f: &'a Func) -> String {
+        self.f = f;
+        let mut params = vec![];
+        for &id in &f.params {
+            let l = &f.locals[id];
+            let ct = if l.ty == Ty::Str { "const char *".into() } else { self.ty(&l.ty) };
+            params.push(ct);
+        }
+        let params = if params.is_empty() { "void".into() } else { params.join(", ") };
+        let ret = if f.ret == Ty::Str { "const char *".into() } else { self.ty(&f.ret) };
+        format!("extern {ret} {}({params})", f.name)
+    }
+
     fn func(&mut self, f: &'a Func) {
+        if f.is_extern {
+            return;
+        }
         let sig = self.signature(f);
         line!(self, "{sig} {{");
         self.frames.push(vec![]);
@@ -470,6 +495,9 @@ impl<'a> Gen<'a> {
                 }
                 for s in hoisted.bases {
                     self.hoisted_bases.remove(&s);
+                }
+                for id in hoisted.ptrs {
+                    self.hoisted_ptrs.remove(&id);
                 }
             }
             Stmt::ForEach { var, list, body } => {
@@ -699,6 +727,14 @@ impl<'a> Gen<'a> {
                 Prepared::Field(Box::new(self.prepare(b)), field)
             }
             ExprKind::Index(b, i) => {
+                if self.hoisted_unchecked.contains(&e.span) || self.fp.no_bounds_check.contains(&e.span) {
+                    if let ExprKind::Local(list_id) = b.kind {
+                        if let Some(ptr_v) = self.hoisted_ptrs.get(&list_id).cloned() {
+                            let iv = self.value(i);
+                            return Prepared::Ready(format!("{ptr_v}[{iv}]"));
+                        }
+                    }
+                }
                 let b = self.prepare(b);
                 Prepared::Index(Box::new(b), self.value(i), e.span, i.span)
             }
@@ -748,17 +784,34 @@ impl<'a> Gen<'a> {
         let arg_ty = args.first().map(|a| &a.expr.ty);
         match op {
             Op::Call(f) => {
+                let func = &self.p.funcs[*f];
                 let list: Vec<String> = args
                     .iter()
                     .zip(&v)
-                    .map(|(a, v)| if a.mode == Mode::Value { v.clone() } else { format!("&{v}") })
+                    .map(|(a, v)| {
+                        if func.is_extern && a.expr.ty == Ty::Str {
+                            let cs = self.fresh();
+                            line!(self, "char *{cs} = rev_to_cstr({v});");
+                            let len = self.save(&Ty::Int(IntTy::INT), &format!("rev_str_len({v})"));
+                            self.temps.last_mut().unwrap().push(format!("rev_free({cs}, {len} + 1, 1);"));
+                            cs
+                        } else if a.mode == Mode::Value {
+                            v.clone()
+                        } else {
+                            format!("&{v}")
+                        }
+                    })
                     .collect();
-                let call = format!("{}({})", fn_name(&self.p.funcs[*f]), list.join(", "));
+                let call = format!("{}({})", fn_name(func), list.join(", "));
                 if e.ty == Ty::Nothing {
                     line!(self, "{call};");
                     return String::new();
                 }
-                self.save(&e.ty, &call)
+                if func.is_extern && e.ty == Ty::Str {
+                    self.save(&e.ty, &format!("rev_from_cstr({call})"))
+                } else {
+                    self.save(&e.ty, &call)
+                }
             }
             Op::Binary(op) => {
                 let r = &args[1].expr.ty;
@@ -1033,7 +1086,7 @@ impl<'a> Gen<'a> {
         inclusive: bool,
         body: &[Stmt],
     ) -> HoistResult {
-        let mut res = HoistResult { unchecked: vec![], bases: vec![] };
+        let mut res = HoistResult { unchecked: vec![], bases: vec![], ptrs: vec![] };
         let Ty::Int(_) = idx_ty else { return res };
 
         let mut modified = HashSet::new();
@@ -1104,6 +1157,23 @@ impl<'a> Gen<'a> {
             }
         }
         line!(self, "}}");
+        // Cache `T * restrict` pointers for hoisted lists so inner loops avoid struct-field reloads.
+        for c in &cands {
+            if self.hoisted_ptrs.contains_key(&c.list_id) {
+                continue;
+            }
+            if let Ty::List(elem) = &self.f.locals[c.list_id].ty {
+                let elem_t = self.ty(elem);
+                let list_place = {
+                    let l = self.local(c.list_id);
+                    if self.by_pointer(&self.f.locals[c.list_id]) { format!("(*{l})") } else { l }
+                };
+                let ptr_v = self.fresh();
+                line!(self, "{elem_t} * restrict {ptr_v} = {list_place}.ptr;");
+                self.hoisted_ptrs.insert(c.list_id, ptr_v);
+                res.ptrs.push(c.list_id);
+            }
+        }
         res
     }
 }
