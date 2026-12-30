@@ -1,0 +1,29 @@
+fn server(port: int) -> Result[str] {
+    let srv = tcp_listen(port)?
+    let cli = tcp_accept(srv)?
+    let msg = tcp_recv(cli, 1024)?
+    let _ = tcp_send(cli, "echo:" + msg)?
+    tcp_close(cli)
+    tcp_close(srv)
+    return ok(msg)
+}
+
+fn main() -> Result {
+    let j = "{{\"lang\":\"REV\",\"fast\":true}}"
+    let lang = json_get(j, "lang").get_or("?")
+    let esc = json_escape("a\"b")
+    print(lang, esc)
+
+    let port = 45781
+    let t = spawn server(port)
+    sleep_ms(30)
+    let cli = tcp_connect("127.0.0.1", port)?
+    let _ = tcp_send(cli, "ping")?
+    let reply = tcp_recv(cli, 1024)?
+    tcp_close(cli)
+    let got = t.join()?
+    print(got, reply)
+    return ok()
+}
+# expect: REV a\"b
+# expect: ping echo:ping

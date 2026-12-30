@@ -12,7 +12,7 @@ const BUILTINS: &[&str] = &[
 ];
 const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
 /// Types with something inside, which need brackets.
-const GENERIC: &[&str] = &["Option", "Result", "Map"];
+const GENERIC: &[&str] = &["Option", "Result", "Map", "Task"];
 const TYPES: &[(&str, Ty)] = &[
     ("int", Ty::Int(IntTy::INT)),
     ("i8", Ty::Int(IntTy { signed: true, bits: 8 })),
@@ -95,6 +95,7 @@ fn always_leaves(body: &[Stmt]) -> bool {
         Stmt::Return(_) => true,
         Stmt::If { then, els, .. } => always_leaves(then) && always_leaves(els),
         Stmt::While { cond, body } => matches!(cond.kind, ExprKind::Bool(true)) && !has_break(body),
+        Stmt::Unsafe(body) => always_leaves(body),
         Stmt::Match { arms, els, .. } => {
             arms.iter().all(|a| always_leaves(&a.body)) && els.as_ref().is_none_or(|e| always_leaves(e))
         }
@@ -106,6 +107,7 @@ fn has_break(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Break => true,
         Stmt::If { then, els, .. } => has_break(then) || has_break(els),
+        Stmt::Unsafe(body) => has_break(body),
         Stmt::Match { arms, els, .. } => {
             arms.iter().any(|a| has_break(&a.body)) || els.as_ref().is_some_and(|e| has_break(e))
         }
@@ -167,7 +169,9 @@ impl Checker {
         match ty {
             Ty::Struct(i) => self.structs[*i].name.clone(),
             Ty::List(t) => format!("[{}]", self.show(t)),
+            Ty::Array(t, n) => format!("[{}: {n}]", self.show(t)),
             Ty::Map(k, v) => format!("Map[{}, {}]", self.show(k), self.show(v)),
+            Ty::Task(t) => format!("Task[{}]", self.show(t)),
             Ty::Option(t) => format!("Option[{}]", self.show(t)),
             Ty::Result(t) if **t == Ty::Nothing => "Result".into(),
             Ty::Result(t) => format!("Result[{}]", self.show(t)),
@@ -360,7 +364,9 @@ impl Checker {
             Ty::Bool => "bool".into(),
             Ty::Str => "str".into(),
             Ty::List(t) => format!("L_{}", self.ty_key(t)),
+            Ty::Array(t, n) => format!("A_{n}_{}", self.ty_key(t)),
             Ty::Map(k, v) => format!("M_{}_{}", self.ty_key(k), self.ty_key(v)),
+            Ty::Task(t) => format!("T_{}", self.ty_key(t)),
             Ty::Option(t) => format!("O_{}", self.ty_key(t)),
             Ty::Result(t) => format!("R_{}", self.ty_key(t)),
             Ty::Struct(i) => self.structs[*i].name.clone(),
@@ -437,6 +443,10 @@ impl Checker {
                 Ty::Error => Ty::Error,
                 t => Ty::List(Box::new(t)),
             },
+            ast::Type::Array(t, n) => match self.ty(t) {
+                Ty::Error => Ty::Error,
+                t => Ty::Array(Box::new(t), *n),
+            },
             ast::Type::Of(id, args) => {
                 let resolved: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
                 if resolved.iter().any(|t| *t == Ty::Error) {
@@ -445,6 +455,7 @@ impl Checker {
                 match id.name.as_str() {
                     "Option" if resolved.len() == 1 => Ty::Option(Box::new(resolved.into_iter().next().unwrap())),
                     "Result" if resolved.len() == 1 => Ty::Result(Box::new(resolved.into_iter().next().unwrap())),
+                    "Task" if resolved.len() == 1 => Ty::Task(Box::new(resolved.into_iter().next().unwrap())),
                     "Map" if resolved.len() == 2 => {
                         let mut it = resolved.into_iter();
                         let (k, v) = (it.next().unwrap(), it.next().unwrap());
@@ -454,7 +465,7 @@ impl Checker {
                         }
                         Ty::Map(Box::new(k), Box::new(v))
                     }
-                    "Option" | "Result" => {
+                    "Option" | "Result" | "Task" => {
                         self.err(Diag::new("E0104", id.span, format!("`{}` expects 1 type argument", id.name)));
                         Ty::Error
                     }
@@ -617,6 +628,7 @@ impl Checker {
             ast::StmtKind::While { cond, body } => {
                 Stmt::While { cond: self.expect(cond, &Ty::Bool), body: self.loop_body(body) }
             }
+            ast::StmtKind::Unsafe(body) => Stmt::Unsafe(self.block(body)),
             ast::StmtKind::For { name, iter: ast::Iter::Range { lo, hi, inclusive }, body } => {
                 let (lo, hi) = self.pair(lo, hi);
                 if !matches!(lo.ty, Ty::Int(_) | Ty::Error) {
@@ -633,7 +645,7 @@ impl Checker {
             ast::StmtKind::For { name, iter: ast::Iter::Each(list), body } => {
                 let list = self.value(list, None);
                 let item = match &list.ty {
-                    Ty::List(t) => (**t).clone(),
+                    Ty::List(t) | Ty::Array(t, _) => (**t).clone(),
                     Ty::Error => Ty::Error,
                     t => {
                         let d = Diag::new("E0107", list.span, format!("cannot loop over {}", self.show(t)))
@@ -947,7 +959,7 @@ impl Checker {
             }
             ast::ExprKind::List(items) => {
                 let mut item_ty = match want {
-                    Some(Ty::List(t)) => Some((**t).clone()),
+                    Some(Ty::List(t)) | Some(Ty::Array(t, _)) => Some((**t).clone()),
                     _ => None,
                 };
                 let mut args = vec![];
@@ -959,6 +971,16 @@ impl Checker {
                     item_ty.get_or_insert(v.ty.clone());
                     args.push(Arg { mode: Mode::Value, expr: v });
                 }
+                if let Some(Ty::Array(t, n)) = want {
+                    if items.len() != *n {
+                        self.err(Diag::new("E0107", span, format!("expected {n} elements for `[{}: {n}]`, got {}", self.show(t), items.len())));
+                        return self.bad(span);
+                    }
+                    if item_ty == Some(Ty::Error) {
+                        return self.bad(span);
+                    }
+                    return done(ExprKind::Op(Op::List, args), Ty::Array(t.clone(), *n));
+                }
                 match item_ty {
                     Some(Ty::Error) => self.bad(span),
                     Some(t) => done(ExprKind::Op(Op::List, args), Ty::List(Box::new(t))),
@@ -968,6 +990,18 @@ impl Checker {
                         self.bad(span)
                     }
                 }
+            }
+            ast::ExprKind::ArrayRepeat(val, n) => {
+                let elem_want = match want {
+                    Some(Ty::Array(t, _)) | Some(Ty::List(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                let v = self.value(val, elem_want.as_ref());
+                if v.ty == Ty::Error {
+                    return self.bad(span);
+                }
+                let ty = v.ty.clone();
+                done(ExprKind::Op(Op::ArrayRepeat(*n), vec![self.operand(v)]), Ty::Array(Box::new(ty), *n))
             }
             ast::ExprKind::Field(base, field) => {
                 if let Some(ty) = self.enum_name(base) {
@@ -997,7 +1031,7 @@ impl Checker {
                 let base = self.value(base, None);
                 let index = self.expect(index, &Ty::Int(IntTy::INT));
                 match base.ty.clone() {
-                    Ty::List(t) => done(ExprKind::Index(Box::new(base), Box::new(index)), *t),
+                    Ty::List(t) | Ty::Array(t, _) => done(ExprKind::Index(Box::new(base), Box::new(index)), *t),
                     Ty::Error => self.bad(span),
                     t => {
                         let d = Diag::new("E0107", base.span, format!("cannot index into {}", self.show(&t)));
@@ -1052,6 +1086,7 @@ impl Checker {
                 }
             }
             ast::ExprKind::Call { name, type_args, args, method } => self.call(name, type_args, args, *method, span, want),
+            ast::ExprKind::Spawn { name, type_args, args } => self.spawn_call(name, type_args, args, span),
         }
     }
 
@@ -1147,7 +1182,7 @@ impl Checker {
             return self.pieces(parts, out, args);
         }
         let v = self.value(e, None);
-        if matches!(v.ty, Ty::List(_) | Ty::Map(..) | Ty::Struct(_) | Ty::Option(_) | Ty::Result(_)) {
+        if matches!(v.ty, Ty::List(_) | Ty::Array(..) | Ty::Map(..) | Ty::Task(_) | Ty::Struct(_) | Ty::Option(_) | Ty::Result(_)) {
             let d = Diag::new("E0107", e.span, format!("cannot turn {} into text", self.show(&v.ty)));
             let parts = variants(&self.structs, &v.ty).is_some();
             let help = if parts { "use `match` to get at what is inside" } else { "use its fields or elements one at a time" };
@@ -1219,6 +1254,14 @@ impl Checker {
         }
         if BUILTINS.contains(&name.name.as_str()) || MAP_OPS.contains(&name.name.as_str()) {
             return self.builtin(name, args, method, span, want);
+        }
+        if name.name == "join" && args.len() == 1 {
+            let first = self.value(&args[0].expr, None);
+            if let Ty::Task(t) = &first.ty {
+                let inner = (**t).clone();
+                let a = self.finish_arg(&args[0], first, "task", Access::Own, method);
+                return Expr { kind: ExprKind::Op(Op::Join, vec![a]), ty: inner, span };
+            }
         }
         if let Some(n) = NATIVES.iter().find(|n| n.name == name.name) {
             if !self.count(name, args.len(), n.params.len()) {
@@ -1467,6 +1510,24 @@ impl Checker {
         Expr { kind: ExprKind::Op(Op::Call(f_idx), out), ty: ret, span }
     }
 
+    fn spawn_call(&mut self, name: &ast::Ident, type_args: &[ast::Type], args: &[ast::Arg], span: Span) -> Expr {
+        let call = self.call(name, type_args, args, false, span, None);
+        if let ExprKind::Op(Op::Call(f_idx), call_args) = call.kind {
+            for a in &call_args {
+                if a.mode != Mode::Value {
+                    self.err(Diag::new("E0302", a.expr.span, "`spawn` functions must take their arguments by value or `own`"));
+                    return self.bad(span);
+                }
+            }
+            return Expr {
+                kind: ExprKind::Op(Op::Spawn(f_idx), call_args),
+                ty: Ty::Task(Box::new(call.ty)),
+                span,
+            };
+        }
+        self.bad(span)
+    }
+
     fn convert(&mut self, name: &ast::Ident, args: &[ast::Arg], to: &Ty, span: Span) -> Expr {
         if !self.count(name, args.len(), 1) {
             return self.bad(span);
@@ -1531,6 +1592,10 @@ impl Checker {
             ("len", Ty::List(_) | Ty::Map(..) | Ty::Str) => {
                 let a = self.finish_arg(&args[0], first, "value", Access::Read, method);
                 op(Op::Len, vec![a], Ty::Int(IntTy::INT))
+            }
+            ("len", Ty::Array(_, n)) => {
+                let _ = self.finish_arg(&args[0], first, "value", Access::Read, method);
+                Expr { kind: ExprKind::Int(*n as i128), ty: Ty::Int(IntTy::INT), span }
             }
             ("set", Ty::Map(k, v)) => {
                 let map = self.finish_arg(&args[0], first, "map", Access::Mut, method);

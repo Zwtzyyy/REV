@@ -314,6 +314,17 @@ impl Parser {
     fn ty(&mut self) -> Res<Type> {
         if self.eat("[") {
             let inner = self.nested(|p| p.ty())?;
+            if self.eat(":") {
+                if let Tok::Int(n) = self.tok().clone() {
+                    if n == 0 || n > 1_000_000 {
+                        return self.fail("array length must be between 1 and 1,000,000", "");
+                    }
+                    self.bump();
+                    self.expect("]", "after the array length")?;
+                    return Ok(Type::Array(Box::new(inner), n as usize));
+                }
+                return self.fail("expected a constant array length after `:`", "");
+            }
             self.expect("]", "after the list's element type")?;
             return Ok(Type::List(Box::new(inner)));
         }
@@ -396,6 +407,10 @@ impl Parser {
             Tok::Sym("while") => {
                 self.bump();
                 StmtKind::While { cond: self.expr()?, body: self.block()? }
+            }
+            Tok::Sym("unsafe") => {
+                self.bump();
+                StmtKind::Unsafe(self.block()?)
             }
             Tok::Sym("for") => {
                 self.bump();
@@ -628,17 +643,47 @@ impl Parser {
                 self.expect(")", "to close this group")?;
                 return Ok(Expr { kind: e.kind, span: span.to(self.prev()) });
             }
+            Tok::Sym("spawn") => {
+                self.bump();
+                let name = self.ident("a function name after `spawn`")?;
+                let type_args = if self.is("[") { self.try_type_args()? } else { vec![] };
+                let mut args = vec![];
+                self.args(&mut args)?;
+                return Ok(Expr {
+                    kind: ExprKind::Spawn { name, type_args, args },
+                    span: span.to(self.prev()),
+                });
+            }
             Tok::Sym("[") => {
                 self.bump();
-                let mut items = vec![];
-                while !self.is("]") {
-                    items.push(self.expr()?);
-                    if !self.eat(",") {
-                        break;
+                if !self.is("]") {
+                    let first = self.expr()?;
+                    if self.eat(":") {
+                        if let Tok::Int(n) = self.tok().clone() {
+                            if n == 0 || n > 1_000_000 {
+                                return self.fail("array length must be between 1 and 1,000,000", "");
+                            }
+                            self.bump();
+                            self.expect("]", "to close this array")?;
+                            return Ok(Expr {
+                                kind: ExprKind::ArrayRepeat(Box::new(first), n as usize),
+                                span: span.to(self.prev()),
+                            });
+                        }
+                        return self.fail("expected a constant array length after `:`", "");
                     }
+                    let mut items = vec![first];
+                    while self.eat(",") {
+                        if self.is("]") {
+                            break;
+                        }
+                        items.push(self.expr()?);
+                    }
+                    self.expect("]", "to close this list")?;
+                    return Ok(Expr { kind: ExprKind::List(items), span: span.to(self.prev()) });
                 }
                 self.expect("]", "to close this list")?;
-                return Ok(Expr { kind: ExprKind::List(items), span: span.to(self.prev()) });
+                return Ok(Expr { kind: ExprKind::List(vec![]), span: span.to(self.prev()) });
             }
             _ => return self.fail("expected a value here", ""),
         };

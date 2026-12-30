@@ -27,7 +27,9 @@ pub enum Ty {
     Bool,
     Str,
     List(Box<Ty>),
+    Array(Box<Ty>, usize),
     Map(Box<Ty>, Box<Ty>),
+    Task(Box<Ty>),
     /// Variants, in order: `none`, `some(value)`.
     Option(Box<Ty>),
     /// Variants, in order: `ok(value)`, `error(message)`. `Nothing` inside
@@ -78,7 +80,8 @@ pub fn variants(structs: &[Struct], ty: &Ty) -> Option<Vec<Variant>> {
 
 pub fn moves(structs: &[Struct], ty: &Ty) -> bool {
     match ty {
-        Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Result(_) => true,
+        Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Task(_) | Ty::Result(_) => true,
+        Ty::Array(t, _) => moves(structs, t),
         Ty::Option(t) => moves(structs, t),
         Ty::Struct(i) => structs[*i].moves,
         _ => false,
@@ -125,6 +128,7 @@ pub enum Stmt {
     Expr(Expr),
     If { cond: Expr, then: Vec<Stmt>, els: Vec<Stmt> },
     While { cond: Expr, body: Vec<Stmt> },
+    Unsafe(Vec<Stmt>),
     ForRange { var: LocalId, lo: Expr, hi: Expr, inclusive: bool, body: Vec<Stmt> },
     ForEach { var: LocalId, list: Expr, body: Vec<Stmt> },
     /// `own` means the subject is taken apart rather than looked into.
@@ -197,6 +201,9 @@ pub enum Op {
     /// Argument `i` initialises field `order[i]`.
     Struct(Vec<usize>),
     List,
+    ArrayRepeat(usize),
+    Spawn(usize),
+    Join,
     /// Builds variant number `.0`.
     Variant(usize),
     Native(&'static Native),

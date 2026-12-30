@@ -1,0 +1,14 @@
+fn square(x: int) -> int {
+    return x * x
+}
+
+fn greet(own name: str) -> str {
+    return "hi " + name
+}
+
+fn main() {
+    let t1 = spawn square(9)
+    let t2 = spawn greet("rev")
+    print(t1.join(), t2.join())
+}
+# expect: 81 hi rev

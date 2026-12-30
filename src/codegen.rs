@@ -43,6 +43,9 @@ struct Gen<'a> {
     hoisted_bases: HashMap<Span, (String, LocalId)>,
     /// Cached `T * restrict` pointers for lists hoisted out of `ForRange` loops.
     hoisted_ptrs: HashMap<LocalId, String>,
+    unsafe_depth: usize,
+    uses_net: bool,
+    spawn_wrappers: String,
 }
 
 struct HoistResult {
@@ -63,7 +66,7 @@ struct HoistCand<'a> {
 enum Prepared {
     Ready(String),
     Field(Box<Prepared>, String),
-    Index(Box<Prepared>, String, Span, Span),
+    Index(Box<Prepared>, String, Span, Span, Option<usize>),
 }
 
 pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
@@ -82,6 +85,9 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         hoisted_unchecked: HashSet::new(),
         hoisted_bases: HashMap::new(),
         hoisted_ptrs: HashMap::new(),
+        unsafe_depth: 0,
+        uses_net: false,
+        spawn_wrappers: String::new(),
     };
     for (idx, f) in p.funcs.iter().enumerate() {
         g.fp = &proof.funcs[idx];
@@ -102,11 +108,13 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         Ty::Nothing => format!("{}();", fn_name(main)),
         _ => format!("{} r = {}();\n    if (r.tag == 2) return rev_failed(r.u.v2.f0);", g.ty_name(&main.ret), fn_name(main)),
     };
+    let net_def = if g.uses_net { "#define REV_NET\n" } else { "" };
     format!(
-        "{RUNTIME}\nstatic const char rev_file[] = {};\n{}{heads}\n{bodies}\n\
+        "{net_def}{RUNTIME}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
          int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {}\n    return rev_finish();\n}}\n",
         c_string(&src.name),
         g.out,
+        g.spawn_wrappers,
         start,
     )
 }
@@ -135,7 +143,7 @@ impl<'a> Gen<'a> {
 
     fn ty(&mut self, t: &Ty) -> String {
         match t {
-            Ty::List(inner) | Ty::Option(inner) | Ty::Result(inner) => {
+            Ty::List(inner) | Ty::Array(inner, _) | Ty::Option(inner) | Ty::Result(inner) | Ty::Task(inner) => {
                 self.ty(inner);
                 self.made.insert(t.clone());
             }
@@ -157,9 +165,11 @@ impl<'a> Gen<'a> {
             Ty::Bool => "bool".into(),
             Ty::Str => "rev_str".into(),
             Ty::List(t) => format!("L_{}", self.ty_name(t)),
+            Ty::Array(t, n) => format!("A_{n}_{}", self.ty_name(t)),
             Ty::Map(k, v) => format!("M_{}_{}", self.ty_name(k), self.ty_name(v)),
             Ty::Option(t) => format!("O_{}", self.ty_name(t)),
             Ty::Result(t) => format!("R_{}", self.ty_name(t)),
+            Ty::Task(t) => format!("T_{}", self.ty_name(t)),
             Ty::Struct(i) => format!("rs_{}", self.p.structs[*i].name),
             Ty::Nothing => "void".into(),
             Ty::Error => unreachable!("errors stop compilation before codegen"),
@@ -233,6 +243,11 @@ impl<'a> Gen<'a> {
         line!(self, "struct {} {{", self.ty_name(t));
         if let Ty::List(item) = t {
             line!(self, "    {} *ptr; int64_t len, cap;", self.ty_name(item));
+        } else if let Ty::Array(item, n) = t {
+            line!(self, "    {} ptr[{n}];", self.ty_name(item));
+        } else if let Ty::Task(ret) = t {
+            let rt = if **ret == Ty::Nothing { "int".into() } else { self.ty_name(ret) };
+            line!(self, "    void *handle; {rt} *res;");
         } else if let Ty::Map(k, v) = t {
             line!(
                 self,
@@ -292,6 +307,29 @@ impl<'a> Gen<'a> {
                     line!(self, "    r.f_{} = {};", f.0, self.clone_of(&f.1, &format!("v->f_{}", f.0)));
                 }
                 line!(self, "    return r;\n}}");
+            }
+            Ty::Array(item, len) => {
+                let _it = self.ty_name(item);
+                line!(self, "REV_FN void drop_{n}({n} *v) {{");
+                if self.moves(item) {
+                    line!(self, "    for (int64_t i = 0; i < {len}; i++) {}(&v->ptr[i]);", self.drop_fn(item));
+                }
+                line!(self, "}}\nREV_FN {n} clone_{n}(const {n} *v) {{\n    {n} r;");
+                line!(self, "    for (int64_t i = 0; i < {len}; i++) r.ptr[i] = {};", self.clone_of(item, "v->ptr[i]"));
+                line!(self, "    return r;\n}}");
+            }
+            Ty::Task(ret) => {
+                let rt = if **ret == Ty::Nothing { "int".into() } else { self.ty_name(ret) };
+                line!(self, "REV_FN void drop_{n}({n} *v) {{");
+                line!(self, "    if (v->handle) {{");
+                line!(self, "        rev_thread_join(v->handle);");
+                if **ret != Ty::Nothing && self.moves(ret) {
+                    line!(self, "        {}(v->res);", self.drop_fn(ret));
+                }
+                line!(self, "        rev_free(v->res, 1, sizeof({rt}));");
+                line!(self, "        v->handle = NULL; v->res = NULL;");
+                line!(self, "    }}\n}}");
+                line!(self, "REV_FN {n} clone_{n}(const {n} *v) {{ (void)v; rev_panic(\"cannot clone a running task\", 0, 0); return ({n}){{0}}; }}");
             }
             Ty::List(item) => {
                 let it = self.ty_name(item);
@@ -633,13 +671,23 @@ impl<'a> Gen<'a> {
                 self.loop_body(body);
                 line!(self, "}}");
             }
+            Stmt::Unsafe(body) => {
+                self.unsafe_depth += 1;
+                self.block(body);
+                self.unsafe_depth -= 1;
+            }
             Stmt::ForRange { var, lo, hi, inclusive, body } => {
                 let lo_v = self.full_value(lo);
                 let hi_v = self.full_value(hi);
+                if self.try_zero_fill_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body) {
+                    return;
+                }
                 let (t, v) = (self.ty(&lo.ty), self.local(*var));
                 self.auto_reserve_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body);
                 let hoisted = self.hoist_for_range(*var, &lo.ty, &lo_v, &hi_v, *inclusive, body);
-                if *inclusive {
+                if *inclusive && self.fp.safe_inclusive_for.contains(&lo.span.to(hi.span)) {
+                    line!(self, "for ({t} {v} = {lo_v}; {v} <= {hi_v}; {v}++)");
+                } else if *inclusive {
                     // Stops before stepping past `hi`, which could overflow.
                     let go = self.fresh();
                     line!(self, "{t} {v} = {lo_v};");
@@ -667,7 +715,12 @@ impl<'a> Gen<'a> {
                 self.frames.push(temps);
                 let (lt, l, i) = (self.ty(&list.ty), self.fresh(), self.fresh());
                 line!(self, "const {lt} *{l} = &{place};");
-                line!(self, "for (int64_t {i} = 0; {i} < {l}->len; {i}++) {{");
+                let len_expr = if let Ty::Array(_, n) = list.ty {
+                    format!("{n}")
+                } else {
+                    format!("{l}->len")
+                };
+                line!(self, "for (int64_t {i} = 0; {i} < {len_expr}; {i}++) {{");
                 let local = &self.f.locals[*var];
                 let (t, v) = (self.ty(&local.ty), self.local(*var));
                 if self.by_pointer(local) {
@@ -885,7 +938,7 @@ impl<'a> Gen<'a> {
                 Prepared::Field(Box::new(self.prepare(b)), field)
             }
             ExprKind::Index(b, i) => {
-                if self.hoisted_unchecked.contains(&e.span) || self.fp.no_bounds_check.contains(&e.span) {
+                if self.unsafe_depth > 0 || self.hoisted_unchecked.contains(&e.span) || self.fp.no_bounds_check.contains(&e.span) {
                     if let ExprKind::Local(list_id) = b.kind {
                         if let Some(ptr_v) = self.hoisted_ptrs.get(&list_id).cloned() {
                             let iv = self.value(i);
@@ -893,8 +946,9 @@ impl<'a> Gen<'a> {
                         }
                     }
                 }
+                let arr_len = if let Ty::Array(_, n) = b.ty { Some(n) } else { None };
                 let b = self.prepare(b);
-                Prepared::Index(Box::new(b), self.value(i), e.span, i.span)
+                Prepared::Index(Box::new(b), self.value(i), e.span, i.span, arr_len)
             }
             _ => {
                 let v = self.value(e);
@@ -912,10 +966,14 @@ impl<'a> Gen<'a> {
         match p {
             Prepared::Ready(s) => s.clone(),
             Prepared::Field(b, f) => format!("{}.f_{f}", self.resolve(b)),
-            Prepared::Index(b, i, expr_span, idx_span) => {
+            Prepared::Index(b, i, expr_span, idx_span, arr_len) => {
                 let b = self.resolve(b);
-                if !self.fp.no_bounds_check.contains(expr_span) && !self.hoisted_unchecked.contains(expr_span) {
-                    line!(self, "rev_index({i}, {b}.len, {});", self.at(*idx_span));
+                if self.unsafe_depth == 0 && !self.fp.no_bounds_check.contains(expr_span) && !self.hoisted_unchecked.contains(expr_span) {
+                    let len_expr = match arr_len {
+                        Some(n) => format!("{n}"),
+                        None => format!("{b}.len"),
+                    };
+                    line!(self, "rev_index({i}, {len_expr}, {});", self.at(*idx_span));
                 }
                 format!("{b}.ptr[{i}]")
             }
@@ -981,7 +1039,7 @@ impl<'a> Gen<'a> {
                 self.save(&e.ty, &format!("({t})~{}", v[0]))
             }
             Op::Unary(UnOp::Neg) => match e.ty {
-                Ty::Int(_) if self.fp.no_overflow.contains(&e.span) => {
+                Ty::Int(_) if self.unsafe_depth > 0 || self.fp.no_overflow.contains(&e.span) => {
                     let t = self.ty(&e.ty);
                     self.save(&e.ty, &format!("({t})(-{})", v[0]))
                 }
@@ -997,6 +1055,9 @@ impl<'a> Gen<'a> {
             }
             Op::List => {
                 let n = self.ty(&e.ty);
+                if matches!(e.ty, Ty::Array(..)) {
+                    return self.save(&e.ty, &format!("({n}){{.ptr = {{{}}}}}", v.join(", ")));
+                }
                 if v.is_empty() {
                     return self.save(&e.ty, "{0}");
                 }
@@ -1006,27 +1067,110 @@ impl<'a> Gen<'a> {
                 }
                 r
             }
+            Op::ArrayRepeat(count) => {
+                let _n = self.ty(&e.ty);
+                let r = self.save(&e.ty, "{0}");
+                let idx = self.fresh();
+                let elem_ty = &args[0].expr.ty;
+                if *count > 0 {
+                    line!(self, "for (int64_t {idx} = 0; {idx} < {count}; {idx}++) {r}.ptr[{idx}] = {};", if self.moves(elem_ty) { self.clone_of(elem_ty, &v[0]) } else { v[0].clone() });
+                    if self.moves(elem_ty) {
+                        line!(self, "{}(&{});", self.drop_fn(elem_ty), v[0]);
+                    }
+                }
+                r
+            }
+            Op::Spawn(f) => {
+                let func = &self.p.funcs[*f];
+                let task_n = self.ty(&e.ty);
+                let ret_ty = &func.ret;
+                let rt = if *ret_ty == Ty::Nothing { "int".into() } else { self.ty(ret_ty) };
+                let id = self.next + 1;
+                self.next += 1;
+                let arg_struct = format!("rev_spawn_args_{id}");
+                let mut fields = String::new();
+                for (i, a) in args.iter().enumerate() {
+                    fields += &format!("{} a{i}; ", self.ty(&a.expr.ty));
+                }
+                let call_args: Vec<String> = (0..args.len()).map(|i| format!("s->a{i}")).collect();
+                let call_expr = format!("{}({})", fn_name(func), call_args.join(", "));
+                let store_res = if *ret_ty == Ty::Nothing {
+                    format!("{call_expr}; *s->res = 0;")
+                } else {
+                    format!("*s->res = {call_expr};")
+                };
+                self.spawn_wrappers += &format!(
+                    "typedef struct {{ {fields}{rt} *res; }} {arg_struct};\n\
+                     #ifdef _WIN32\n\
+                     static unsigned long __stdcall rev_spawn_fn_{id}(void *p) {{\n\
+                     #else\n\
+                     static void *rev_spawn_fn_{id}(void *p) {{\n\
+                     #endif\n\
+                         {arg_struct} *s = ({arg_struct} *)p;\n\
+                         {store_res}\n\
+                         rev_free(s, 1, sizeof({arg_struct}));\n\
+                         return 0;\n\
+                     }}\n"
+                );
+                let res_ptr = self.fresh();
+                let arg_ptr = self.fresh();
+                line!(self, "{rt} *{res_ptr} = ({rt} *)rev_alloc(1, sizeof({rt}));");
+                line!(self, "{arg_struct} *{arg_ptr} = ({arg_struct} *)rev_alloc(1, sizeof({arg_struct}));");
+                for (i, val) in v.iter().enumerate() {
+                    line!(self, "{arg_ptr}->a{i} = {val};");
+                }
+                line!(self, "{arg_ptr}->res = {res_ptr};");
+                self.save(&e.ty, &format!("({task_n}){{.handle = rev_thread_start(rev_spawn_fn_{id}, {arg_ptr}), .res = {res_ptr}}}"))
+            }
+            Op::Join => {
+                let Ty::Task(ret_ty) = arg_ty.unwrap() else { unreachable!() };
+                let rt = if **ret_ty == Ty::Nothing { "int".into() } else { self.ty(ret_ty) };
+                line!(self, "rev_thread_join({}.handle);", v[0]);
+                let out = if **ret_ty == Ty::Nothing {
+                    String::new()
+                } else {
+                    self.save(&e.ty, &format!("*({}.res)", v[0]))
+                };
+                line!(self, "rev_free({}.res, 1, sizeof({rt}));", v[0]);
+                line!(self, "{}.handle = NULL; {}.res = NULL;", v[0], v[0]);
+                out
+            }
             Op::Variant(i) => {
                 let code = self.built(&e.ty, *i, &v);
                 self.save(&e.ty, &code)
             }
             Op::Native(n) => {
+                if n.name.starts_with("tcp_") {
+                    self.uses_net = true;
+                }
                 let mut list = v;
                 let (some, none) = match &e.ty {
                     Ty::Option(t) => {
                         let out = self.save(t, "{0}");
-                        (self.built(&e.ty, 1, std::slice::from_ref(&out)), Some((out, self.built(&e.ty, 0, &[]))))
+                        (self.built(&e.ty, 1, std::slice::from_ref(&out)), Some((vec![out.clone()], self.built(&e.ty, 0, &[]))))
                     }
                     Ty::Result(t) => {
-                        let out = self.save(&Ty::Str, "{0}");
-                        let value = if **t == Ty::Nothing { &[][..] } else { std::slice::from_ref(&out) };
-                        let ok = self.built(&e.ty, 0, value);
-                        let error = self.built(&e.ty, 1, std::slice::from_ref(&out));
-                        (ok, Some((out, error)))
+                        if **t != Ty::Nothing && **t != Ty::Str && n.name.starts_with("tcp_") {
+                            let ok_out = self.save(t, "{0}");
+                            let err_out = self.save(&Ty::Str, "{0}");
+                            let ok = self.built(&e.ty, 0, std::slice::from_ref(&ok_out));
+                            let error = self.built(&e.ty, 1, std::slice::from_ref(&err_out));
+                            (ok, Some((vec![ok_out, err_out], error)))
+                        } else {
+                            let out = self.save(&Ty::Str, "{0}");
+                            let value = if **t == Ty::Nothing { &[][..] } else { std::slice::from_ref(&out) };
+                            let ok = self.built(&e.ty, 0, value);
+                            let error = self.built(&e.ty, 1, std::slice::from_ref(&out));
+                            (ok, Some((vec![out], error)))
+                        }
                     }
                     _ => (String::new(), None),
                 };
-                list.extend(none.iter().map(|n| format!("&{}", n.0)));
+                if let Some((outs, _)) = &none {
+                    for o in outs {
+                        list.push(format!("&{o}"));
+                    }
+                }
                 list.push(self.at(e.span));
                 let call = format!("rev_{}({})", n.name, list.join(", "));
                 match none {
@@ -1225,9 +1369,9 @@ impl<'a> Gen<'a> {
             }
             let wrap = |c: &str| format!("({t})((uint64_t){a} {c} (uint64_t){b})");
             let msg = format!("overflow in `{}`", op.text());
-            let no_ovf = self.fp.no_overflow.contains(&span) || self.hoisted_unchecked.contains(&span);
-            let no_div = self.fp.no_div_check.contains(&span);
-            let no_sh = self.fp.no_shift_check.contains(&span);
+            let no_ovf = self.unsafe_depth > 0 || self.fp.no_overflow.contains(&span) || self.hoisted_unchecked.contains(&span);
+            let no_div = self.unsafe_depth > 0 || self.fp.no_div_check.contains(&span);
+            let no_sh = self.unsafe_depth > 0 || self.fp.no_shift_check.contains(&span);
             match op {
                 BinOp::Add if no_ovf => return self.save(lt, &format!("({t})({a} + {b})")),
                 BinOp::Sub if no_ovf => return self.save(lt, &format!("({t})({a} - {b})")),
@@ -1273,7 +1417,7 @@ impl<'a> Gen<'a> {
         let msg = "this number does not fit in the new type";
         match (from, to) {
             (Ty::Int(_), Ty::Int(_)) if from != to => {
-                if self.fp.no_overflow.contains(&span) {
+                if self.unsafe_depth > 0 || self.fp.no_overflow.contains(&span) {
                     self.save(to, &format!("({t}){v}"))
                 } else {
                     self.checked("add", to, v, "0", msg, span)
@@ -1390,6 +1534,46 @@ impl<'a> Gen<'a> {
         res
     }
 
+    fn try_zero_fill_for_range(&mut self, idx_ty: &Ty, lo_v: &str, hi_v: &str, inclusive: bool, body: &[Stmt]) -> bool {
+        if !matches!(idx_ty, Ty::Int(IntTy { signed: true, bits: 64 })) || body.len() != 1 {
+            return false;
+        }
+        let Stmt::Expr(Expr { kind: ExprKind::Op(Op::Push, args), .. }) = &body[0] else {
+            return false;
+        };
+        let ExprKind::Local(list_id) = args[0].expr.kind else {
+            return false;
+        };
+        let is_zero = match &args[1].expr.kind {
+            ExprKind::Int(0) | ExprKind::Bool(false) => true,
+            ExprKind::Float(f) => *f == 0.0 && f.to_bits() == 0,
+            _ => false,
+        };
+        if !is_zero {
+            return false;
+        }
+        let list_ty = self.f.locals[list_id].ty.clone();
+        let Ty::List(elem_ty) = &list_ty else {
+            return false;
+        };
+        let n = self.ty(&list_ty);
+        let et = self.ty(elem_ty);
+        let l = self.local(list_id);
+        let place = if self.by_pointer(&self.f.locals[list_id]) { format!("(*{l})") } else { l };
+        let cmp = if inclusive { "<=" } else { "<" };
+        let inc = if inclusive { 1 } else { 0 };
+        let trips = self.fresh();
+        line!(self, "if ({lo_v} {cmp} {hi_v}) {{");
+        line!(self, "uint64_t {trips} = (uint64_t){hi_v} - (uint64_t){lo_v} + {inc}u;");
+        line!(self, "if ({trips} > (uint64_t)INT64_MAX) rev_panic_memory();");
+        line!(self, "int64_t {trips}_i = (int64_t){trips};");
+        line!(self, "if ({place}.len > INT64_MAX - {trips}_i) rev_panic_memory();");
+        line!(self, "reserve_{n}(&{place}, {place}.len + {trips}_i);");
+        line!(self, "memset({place}.ptr + {place}.len, 0, (size_t){trips}_i * sizeof({et}));");
+        line!(self, "{place}.len += {trips}_i;\n}}");
+        true
+    }
+
     fn auto_reserve_for_range(&mut self, idx_ty: &Ty, lo_v: &str, hi_v: &str, inclusive: bool, body: &[Stmt]) {
         if !matches!(idx_ty, Ty::Int(IntTy { signed: true, bits: 64 })) {
             return;
@@ -1496,7 +1680,7 @@ fn collect_pure_loop_mods(stmts: &[Stmt], modified: &mut HashSet<LocalId>) -> bo
                 }
             }
             Stmt::While { .. } | Stmt::ForRange { .. } | Stmt::ForEach { .. } | Stmt::Match { .. }
-            | Stmt::Return(_) | Stmt::Break | Stmt::Continue => return false,
+            | Stmt::Unsafe(_) | Stmt::Return(_) | Stmt::Break | Stmt::Continue => return false,
         }
     }
     true

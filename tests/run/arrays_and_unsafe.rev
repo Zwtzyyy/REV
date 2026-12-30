@@ -1,0 +1,24 @@
+fn sum_arr(a: [int: 4]) -> int {
+    var s = 0
+    for x in a {
+        s += x
+    }
+    return s
+}
+
+fn main() {
+    let a: [int: 4] = [10, 20, 30, 40]
+    var b: [int: 5] = [7: 5]
+    b[2] = 99
+    print(a.len(), sum_arr(a), b[0], b[2])
+
+    var acc = 0
+    unsafe {
+        for i in 0..5 {
+            acc += b[i]
+        }
+    }
+    print(acc)
+}
+# expect: 4 100 7 99
+# expect: 127

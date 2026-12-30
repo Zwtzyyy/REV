@@ -10,8 +10,20 @@
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
+#ifdef REV_NET
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <pthread.h>
+#ifdef REV_NET
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #endif
 
 #define REV_COLD __attribute__((cold, noinline, noreturn, unused))
@@ -83,14 +95,14 @@ REV_FN void *rev_alloc(int64_t count, size_t size) {
     if (!p) rev_panic_memory();
 #ifdef REV_CHECKED
     memset(p, 0xCD, bytes);
-    rev_live++;
+    __atomic_add_fetch(&rev_live, 1, __ATOMIC_RELAXED);
 #endif
     return p;
 }
 REV_FN void rev_free(void *p, int64_t count, size_t size) {
 #ifdef REV_CHECKED
     memset(p, 0xDD, (size_t)count * size);
-    rev_live--;
+    __atomic_sub_fetch(&rev_live, 1, __ATOMIC_RELAXED);
 #endif
     (void)count, (void)size;
     free(p);
@@ -232,6 +244,7 @@ static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool i
  * holds the error message instead when they return false. */
 
 #ifdef _WIN32
+#ifndef REV_NET
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
 __declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
@@ -241,6 +254,10 @@ __declspec(dllimport) unsigned __stdcall GetConsoleOutputCP(void);
 __declspec(dllimport) int __stdcall SetConsoleCP(unsigned);
 __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned);
 __declspec(dllimport) void __stdcall Sleep(unsigned long);
+__declspec(dllimport) void *__stdcall CreateThread(void *, size_t, unsigned long (__stdcall *)(void *), void *, unsigned long, unsigned long *);
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+#endif
 static unsigned rev_old_in, rev_old_out;
 static void rev_restore_console(void) {
     if (rev_old_in) SetConsoleCP(rev_old_in);
@@ -582,6 +599,186 @@ REV_API bool rev_strip_prefix(rev_str s, rev_str what, rev_str *out, int line, i
     if (sl > wl) *out = rev_copy(rev_str_ptr(&s) + wl, sl - wl);
     return true;
 }
+
+/* ---- threads ---- */
+
+typedef struct {
+    void *handle;
+} rev_thread;
+
+#ifdef _WIN32
+REV_FN void *rev_thread_start(unsigned long (__stdcall *fn)(void *), void *arg) {
+    void *h = CreateThread(NULL, 0, fn, arg, 0, NULL);
+    if (!h) rev_panic_memory();
+    return h;
+}
+REV_FN void rev_thread_join(void *h) {
+    if (h) {
+        WaitForSingleObject(h, 0xFFFFFFFFu);
+        CloseHandle(h);
+    }
+}
+#else
+REV_FN void *rev_thread_start(void *(*fn)(void *), void *arg) {
+    pthread_t *t = (pthread_t *)malloc(sizeof(pthread_t));
+    if (!t || pthread_create(t, NULL, fn, arg) != 0) rev_panic_memory();
+    return t;
+}
+REV_FN void rev_thread_join(void *h) {
+    if (h) {
+        pthread_t *t = (pthread_t *)h;
+        pthread_join(*t, NULL);
+        free(t);
+    }
+}
+#endif
+
+/* ---- JSON helpers ---- */
+
+REV_API rev_str rev_json_escape(rev_str s, int line, int col) {
+    (void)line; (void)col;
+    rev_str out = {0};
+    int64_t n = rev_str_len(s);
+    const char *p = rev_str_ptr(&s);
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (c == '"' || c == '\\') { char b[2] = {'\\', (char)c}; rev_put(&out, b, 2); }
+        else if (c == '\n') rev_put(&out, "\\n", 2);
+        else if (c == '\r') rev_put(&out, "\\r", 2);
+        else if (c == '\t') rev_put(&out, "\\t", 2);
+        else rev_put(&out, (const char *)&p[i], 1);
+    }
+    return out;
+}
+
+REV_API bool rev_json_get(rev_str json, rev_str key, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    int64_t jlen = rev_str_len(json), klen = rev_str_len(key);
+    const char *jp = rev_str_ptr(&json), *kp = rev_str_ptr(&key);
+    for (int64_t i = 0; i + klen + 2 < jlen; i++) {
+        if (jp[i] == '"' && memcmp(jp + i + 1, kp, (size_t)klen) == 0 && jp[i + 1 + klen] == '"') {
+            int64_t j = i + 2 + klen;
+            while (j < jlen && (jp[j] == ' ' || jp[j] == '\t' || jp[j] == '\r' || jp[j] == '\n')) j++;
+            if (j >= jlen || jp[j] != ':') continue;
+            j++;
+            while (j < jlen && (jp[j] == ' ' || jp[j] == '\t' || jp[j] == '\r' || jp[j] == '\n')) j++;
+            if (j >= jlen) return false;
+            if (jp[j] == '"') {
+                j++;
+                int64_t start = j;
+                while (j < jlen && jp[j] != '"') {
+                    if (jp[j] == '\\' && j + 1 < jlen) j += 2;
+                    else j++;
+                }
+                *out = rev_copy(jp + start, j - start);
+                return true;
+            }
+            int64_t start = j;
+            while (j < jlen && jp[j] != ',' && jp[j] != '}' && jp[j] != ']' && jp[j] != ' ' && jp[j] != '\n' && jp[j] != '\r') j++;
+            *out = rev_copy(jp + start, j - start);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---- TCP networking ---- */
+#ifdef REV_NET
+static void rev_net_init(void) {
+#ifdef _WIN32
+    static bool inited;
+    if (!inited) {
+        WSADATA wsa;
+        WSAStartup(0x0202, &wsa);
+        inited = true;
+    }
+#endif
+}
+REV_API bool rev_tcp_listen(int64_t port, int64_t *out_fd, rev_str *err_out, int line, int col) {
+    (void)line; (void)col;
+    rev_net_init();
+    int64_t s = (int64_t)socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) { *err_out = rev_copy("socket failed", 13); return false; }
+    int opt = 1;
+    setsockopt((int)s, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof opt);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind((int)s, (struct sockaddr *)&addr, sizeof addr) != 0 || listen((int)s, 128) != 0) {
+#ifdef _WIN32
+        closesocket((SOCKET)s);
+#else
+        close((int)s);
+#endif
+        *err_out = rev_copy("bind/listen failed", 18);
+        return false;
+    }
+    *out_fd = s;
+    return true;
+}
+REV_API bool rev_tcp_accept(int64_t listener, int64_t *out_fd, rev_str *err_out, int line, int col) {
+    (void)line; (void)col;
+    int64_t c = (int64_t)accept((int)listener, NULL, NULL);
+    if (c < 0) { *err_out = rev_copy("accept failed", 13); return false; }
+    *out_fd = c;
+    return true;
+}
+REV_API bool rev_tcp_connect(rev_str host, int64_t port, int64_t *out_fd, rev_str *err_out, int line, int col) {
+    (void)line; (void)col;
+    rev_net_init();
+    char *h = rev_to_cstr(host);
+    char pbuf[16];
+    snprintf(pbuf, sizeof pbuf, "%" PRId64, port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(h, pbuf, &hints, &res);
+    rev_free(h, rev_str_len(host) + 1, 1);
+    if (rc != 0 || !res) { *err_out = rev_copy("host lookup failed", 18); return false; }
+    int64_t s = (int64_t)socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s < 0 || connect((int)s, res->ai_addr, (int)res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        *err_out = rev_copy("connect failed", 14);
+        return false;
+    }
+    freeaddrinfo(res);
+    *out_fd = s;
+    return true;
+}
+REV_API bool rev_tcp_send(int64_t sock, rev_str data, int64_t *out_n, rev_str *err_out, int line, int col) {
+    (void)line; (void)col;
+    int64_t len = rev_str_len(data);
+    int n = send((int)sock, rev_str_ptr(&data), (int)len, 0);
+    if (n < 0) { *err_out = rev_copy("send failed", 11); return false; }
+    *out_n = (int64_t)n;
+    return true;
+}
+REV_API bool rev_tcp_recv(int64_t sock, int64_t max_bytes, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    if (max_bytes <= 0) { *out = (rev_str){0}; return true; }
+    char *buf = (char *)rev_alloc(max_bytes, 1);
+    int n = recv((int)sock, buf, (int)max_bytes, 0);
+    if (n < 0) {
+        rev_free(buf, max_bytes, 1);
+        *out = rev_copy("recv failed", 11);
+        return false;
+    }
+    *out = rev_copy(buf, (int64_t)n);
+    rev_free(buf, max_bytes, 1);
+    return true;
+}
+REV_API void rev_tcp_close(int64_t sock, int line, int col) {
+    (void)line; (void)col;
+#ifdef _WIN32
+    closesocket((SOCKET)sock);
+#else
+    close((int)sock);
+#endif
+}
+#endif
 
 /* ---- start and end ---- */
 

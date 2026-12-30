@@ -99,6 +99,9 @@ pub struct FuncProof {
     pub no_div_check: HashSet<Span>,
     pub no_shift_check: HashSet<Span>,
     pub no_bounds_check: HashSet<Span>,
+    /// Inclusive `ForRange` loops whose `hi` is strictly below `it.highest()`,
+    /// so `v++` cannot overflow and C can emit `for (t v = lo; v <= hi; v++)`.
+    pub safe_inclusive_for: HashSet<Span>,
 }
 
 /// Proven-safe check sites across the whole program, indexed by function id.
@@ -253,9 +256,9 @@ fn collect_mods(stmts: &[Stmt], state_before: &State, f: &Func) -> LoopMods {
                     walk_expr(value, all, pushed, list_other, other_int_mod);
                     walk_expr(target, all, pushed, list_other, other_int_mod);
                     if let Some(root) = root_local(target) {
-                        all.insert(root);
-                        other_int_mod.insert(root);
                         if matches!(target.kind, ExprKind::Local(_)) {
+                            all.insert(root);
+                            other_int_mod.insert(root);
                             list_other.insert(root);
                         }
                     }
@@ -282,6 +285,9 @@ fn collect_mods(stmts: &[Stmt], state_before: &State, f: &Func) -> LoopMods {
                 }
                 Stmt::While { cond, body } => {
                     walk_expr(cond, all, pushed, list_other, other_int_mod);
+                    walk_stmts(body, all, pushed, list_other, inc_counts, other_int_mod);
+                }
+                Stmt::Unsafe(body) => {
                     walk_stmts(body, all, pushed, list_other, inc_counts, other_int_mod);
                 }
                 Stmt::ForRange { var, lo, hi, body, .. } => {
@@ -357,6 +363,10 @@ fn find_single_add_step(stmts: &[Stmt], target_id: LocalId, state: &State, f: &F
         }
     }
     None
+}
+
+fn s_span(_inclusive: bool, lo: &Expr, hi: &Expr) -> Span {
+    lo.span.to(hi.span)
 }
 
 fn root_local(e: &Expr) -> Option<LocalId> {
@@ -473,6 +483,11 @@ impl<'a> Prover<'a> {
                     (false, false) => return false,
                 };
             }
+            Stmt::Unsafe(body) => {
+                if !self.stmts(body, state) {
+                    return false;
+                }
+            }
             Stmt::While { cond, body } => {
                 let mods = collect_mods(body, state, self.f);
                 let pre = state.clone();
@@ -510,6 +525,13 @@ impl<'a> Prover<'a> {
                 let hi_iv = self.expr(hi, state);
                 let mods = collect_mods(body, state, self.f);
                 let var_ty = self.f.locals[*var].ty.clone();
+                if *inclusive {
+                    if let Ty::Int(it) = var_ty {
+                        if !hi_iv.is_empty() && hi_iv.hi < it.highest() {
+                            self.proof.safe_inclusive_for.insert(s_span(*inclusive, lo, hi));
+                        }
+                    }
+                }
 
                 // Compute max possible trip count for monotonic counters.
                 let max_trips = if !lo_iv.is_empty() && !hi_iv.is_empty() {
@@ -824,6 +846,9 @@ impl<'a> Prover<'a> {
     }
 
     fn prove_index_in_bounds(&self, base: &Expr, idx: &Expr, idx_iv: Interval, state: &State) -> bool {
+        if let Ty::Array(_, n) = base.ty {
+            return !idx_iv.is_empty() && idx_iv.lo >= 0 && idx_iv.hi < n as i128;
+        }
         let ExprKind::Local(list_id) = base.kind else {
             return false;
         };

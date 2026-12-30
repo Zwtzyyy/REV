@@ -69,7 +69,9 @@ pub struct Param {
 pub enum Type {
     Name(Ident),
     List(Box<Type>),
-    /// `Option[T]`, `Result[T]`, `Box[T]`, `Map[K, V]`.
+    /// Fixed-size stack array `[T; N]`.
+    Array(Box<Type>, usize),
+    /// `Option[T]`, `Result[T]`, `Map[K, V]`, `Task[T]`.
     Of(Ident, Vec<Type>),
 }
 
@@ -88,6 +90,7 @@ pub enum StmtKind {
     Expr(Expr),
     If { cond: Expr, then: Block, els: Block },
     While { cond: Expr, body: Block },
+    Unsafe(Block),
     For { name: Ident, iter: Iter, body: Block },
     Match { subject: Expr, own: bool, arms: Vec<Arm>, els: Option<Block> },
     Return(Option<Expr>),
@@ -127,10 +130,13 @@ pub enum ExprKind {
     Str(Vec<StrPiece>),
     Name(String),
     List(Vec<Expr>),
+    ArrayRepeat(Box<Expr>, usize),
     Field(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
     /// `method` means it was written `args[0].name(...)`.
     Call { name: Ident, type_args: Vec<Type>, args: Vec<Arg>, method: bool },
+    /// `spawn func(args...)`
+    Spawn { name: Ident, type_args: Vec<Type>, args: Vec<Arg> },
     /// `value?`
     Try(Box<Expr>),
     Unary(UnOp, Box<Expr>),

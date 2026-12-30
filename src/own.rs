@@ -155,6 +155,7 @@ impl Owner<'_> {
                 let endless = matches!(cond.kind, ExprKind::Bool(true));
                 self.repeat(endless, |o| o.value(cond), body);
             }
+            Stmt::Unsafe(body) => self.block(body),
             Stmt::ForRange { lo, hi, body, .. } => {
                 self.value(lo);
                 self.value(hi);

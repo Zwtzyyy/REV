@@ -27,6 +27,7 @@ Rev compiler 0.1
 Options for run and build (for run, put them before the file):
   --debug     faster build, slower program, debug symbols
   --checked   testing aid: trap undefined behaviour, report leaks
+  --native    tune for this CPU (-march=native -flto)
   -l <lib>    link a C library (can be given more than once)
 
 Set REV_CC to choose the C compiler (default: gcc, then clang).";
@@ -49,14 +50,15 @@ fn real_main() -> i32 {
         println!("{USAGE}");
         return if matches!(command.as_str(), "" | "help" | "--help" | "-h") { 0 } else { 2 };
     }
-    let (mut file, mut out, mut debug, mut checked) = (None, None, false, false);
+    let (mut file, mut out, mut debug, mut checked, mut native) = (None, None, false, false, false);
     let mut libs = vec![];
     let mut passed = vec![];
     while let Some(a) = args.next() {
         match a.as_str() {
-            _ if file.is_some() && command == "run" => passed.push(a),
+            _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
             "--debug" => debug = true,
             "--checked" => checked = true,
+            "--native" => native = true,
             "-l" => match args.next() {
                 Some(l) => libs.push(l),
                 None => return fail("`-l` needs a library name"),
@@ -106,7 +108,7 @@ fn real_main() -> i32 {
     } else {
         out.unwrap_or_else(|| Path::new(&file).with_extension(std::env::consts::EXE_EXTENSION))
     };
-    let code = match compile_c(&c, &temp, &exe, debug, checked, &libs) {
+    let code = match compile_c(&c, &temp, &exe, debug, checked, native, &libs) {
         Err(e) => fail(e),
         Ok(()) if command == "build" => 0,
         Ok(()) => match Command::new(&exe).args(&passed).status() {
@@ -230,7 +232,7 @@ fn parse_file(
     Ok(tree)
 }
 
-fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, libs: &[String]) -> Result<(), String> {
+fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, libs: &[String]) -> Result<(), String> {
     let c_file = temp.join("program.c");
     std::fs::write(&c_file, code).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
     let choices = match std::env::var("REV_CC") {
@@ -248,13 +250,19 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, li
         if !debug && !cfg!(target_os = "macos") {
             cmd.arg("-Wl,--gc-sections");
         }
+        if native && !debug {
+            cmd.args(["-march=native", "-flto"]);
+        }
         if checked {
             cmd.args(["-DREV_CHECKED", "-fsanitize=undefined", "-fsanitize-trap=undefined"]);
         }
         if cfg!(windows) {
             cmd.arg("-static");
+            if code.starts_with("#define REV_NET") {
+                cmd.arg("-lws2_32");
+            }
         } else {
-            cmd.args(["-fstack-clash-protection", "-lm"]);
+            cmd.args(["-fstack-clash-protection", "-lm", "-lpthread"]);
         }
         for lib in libs {
             cmd.arg(format!("-l{lib}"));

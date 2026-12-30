@@ -34,6 +34,16 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("env", vec![Ty::Str], option(Ty::Str)),
         f("sleep_ms", vec![int()], Ty::Nothing),
         f("exit_code", vec![int()], Ty::Nothing),
+        // Networking
+        f("tcp_listen", vec![int()], result(int())),
+        f("tcp_accept", vec![int()], result(int())),
+        f("tcp_connect", vec![Ty::Str, int()], result(int())),
+        f("tcp_send", vec![int(), Ty::Str], result(int())),
+        f("tcp_recv", vec![int(), int()], result(Ty::Str)),
+        f("tcp_close", vec![int()], Ty::Nothing),
+        // JSON
+        f("json_get", vec![Ty::Str, Ty::Str], option(Ty::Str)),
+        f("json_escape", vec![Ty::Str], Ty::Str),
         // Text
         f("parse_int", vec![Ty::Str], option(int())),
         f("parse_float", vec![Ty::Str], option(float())),
