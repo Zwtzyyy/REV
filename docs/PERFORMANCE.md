@@ -50,5 +50,3 @@ Run `rev run examples/compute.rev`. The timer excludes device setup and
 OpenCL kernel compilation. The GPU measurement includes dispatch and host
 readback. CPU and GPU must produce identical bytes. On this RTX 5070 a
 1,600 × 1,000 test took 67.95 ms on CPU and 10.91 ms on GPU in one run.
-Studio's working set was about 15 MB before OpenCL and 149 MB after loading
-the GPU driver. Switching back to CPU leaves the OpenCL context cached.

@@ -3,3 +3,14 @@ target/
 bench/maze/race.html
 todo.txt
 USE AS BASE TO MAKE OURS FASTER_/
+
+# Local development notes and standalone demos
+/CHANGELOG.md
+/apps
+/bench/maze
+/examples/studio.rev
+/examples/darkroom.rev
+/examples/todo.rev
+/docs/DARKROOM.md
+/docs/studio.png
+/docs/darkroom.png

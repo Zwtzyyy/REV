@@ -22,7 +22,7 @@ fn operating_system_targets() {
     assert_eq!(&pe[offset..offset+6], b"PE\0\0\x64\x86");
     assert_eq!(&pe[offset+92..offset+94], &[10, 0]);
     let invalid = Command::new(compiler)
-        .args(["build", "--uefi", "examples/todo.rev", "-o"])
+        .args(["build", "--uefi", "examples/tour.rev", "-o"])
         .arg(&efi).output().unwrap();
     assert!(!invalid.status.success());
     assert_eq!(std::fs::read(&efi).unwrap(), pe);

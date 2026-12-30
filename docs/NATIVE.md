@@ -2,10 +2,8 @@
 
 ## Windows desktop
 
-Build the interactive example with `rev build --windowed examples/studio.rev -o Studio.exe`.
-The window uses Win32 controls and GDI. No browser, web server, JavaScript,
-or external image assets are needed. Omit --windowed while developing to
-see diagnostics. The older Fell example still uses Edge.
+Use `rev build --windowed main.rev -o main.exe` to build a Win32 desktop
+program without a console. Omit --windowed to see diagnostics.
 
 - Create a window with `ui_window(title, width, height)`. Add controls with
   `ui_label` and `ui_button` using (window, text, x, y, width, height).
@@ -46,4 +44,4 @@ panic. Atomic addition checks signed overflow. Sending to a closed channel
 panics. A closed channel drains queued messages before yielding none.
 The table lock serializes independent operations and receivers still poll
 when empty. This implementation favors lifetime checks over lock-free access.
-See [OS components](SYSTEMS.md) and [creative applications](DARKROOM.md) for the new targets and APIs.
+See [OS components](SYSTEMS.md) for freestanding targets.
