@@ -37,6 +37,7 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("exit_code", vec![int()], Ty::Nothing),
         f("file_append", vec![Ty::Str, Ty::Str], result(Ty::Nothing)),
         f("file_delete", vec![Ty::Str], result(Ty::Nothing)),
+        f("list_dir", vec![Ty::Str], result(texts())),
         // Text & bytes
         f("byte_at", vec![Ty::Str, int()], int()),
         f("char_from", vec![int()], Ty::Str),
@@ -51,6 +52,7 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("tcp_close", vec![int()], Ty::Nothing),
         f("http_get", vec![Ty::Str], result(Ty::Str)),
         f("http_reply", vec![int(), int(), Ty::Str, Ty::Str], result(int())),
+        f("http_send_file", vec![int(), Ty::Str, Ty::Str], result(int())),
         // Atomics & Channels
         f("atomic_new", vec![int()], int()),
         f("atomic_load", vec![int()], int()),

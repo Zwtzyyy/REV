@@ -1,5 +1,6 @@
 /* Rev runtime. Included at the top of every generated C file.
  * With REV_CHECKED, freed memory is overwritten and leaks are reported. */
+#include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
@@ -453,6 +454,23 @@ REV_API bool rev_file_delete(rev_str path, rev_str *out, int line, int col) {
     free(name);
     return rc == 0 || rev_file_error(out, "cannot delete ", path, strerror(why));
 }
+REV_API bool rev_list_dir(rev_str path, L_rev_str *out_list, rev_str *err_out, int line, int col) {
+    (void)line; (void)col;
+    char *p = rev_to_cstr(path);
+    DIR *d = opendir(p[0] ? p : ".");
+    int why = errno;
+    rev_free(p, rev_str_len(path) + 1, 1);
+    if (!d) return rev_file_error(err_out, "cannot list ", path, strerror(why));
+    L_rev_str list = {0};
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        rev_add_str(&list, rev_copy(ent->d_name, (int64_t)strlen(ent->d_name)));
+    }
+    closedir(d);
+    *out_list = list;
+    return true;
+}
 REV_API int64_t rev_byte_at(rev_str s, int64_t i, int line, int col) {
     int64_t n = rev_str_len(s);
     rev_index(i, n, line, col);
@@ -868,6 +886,42 @@ REV_API bool rev_http_reply(int64_t sock, int64_t status, rev_str ctype, rev_str
     rev_put_str(&resp, body);
     bool ok = rev_tcp_send(sock, resp, out_n, err_out, line, col);
     rev_drop_str(&resp);
+    return ok;
+}
+REV_API bool rev_http_send_file(int64_t sock, rev_str path, rev_str ctype, int64_t *out_n, rev_str *err_out, int line, int col) {
+    FILE *f = rev_open(path, false);
+    if (!f) return rev_file_error(err_out, "cannot open ", path, strerror(errno));
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) sz = 0;
+    rev_str hdr = {0};
+    char buf[160];
+    int hn = snprintf(buf, sizeof buf, "HTTP/1.1 200 OK\r\nContent-Type: ");
+    rev_put(&hdr, buf, hn);
+    rev_put_str(&hdr, ctype);
+    hn = snprintf(buf, sizeof buf, "\r\nContent-Length: %ld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", sz);
+    rev_put(&hdr, buf, hn);
+    int64_t sent = 0;
+    bool ok = rev_tcp_send(sock, hdr, &sent, err_out, line, col);
+    rev_drop_str(&hdr);
+    int64_t total = sent;
+    if (ok) {
+        char chunk[16384];
+        size_t r;
+        while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) {
+            int64_t off = 0;
+            while (off < (int64_t)r) {
+                int w = send((int)sock, chunk + off, (int)((int64_t)r - off), 0);
+                if (w <= 0) { ok = false; *err_out = rev_copy("send failed", 11); break; }
+                off += w;
+                total += w;
+            }
+            if (!ok) break;
+        }
+    }
+    fclose(f);
+    *out_n = total;
     return ok;
 }
 REV_API bool rev_http_get(rev_str url, rev_str *out, int line, int col) {
