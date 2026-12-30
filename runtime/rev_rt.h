@@ -1266,6 +1266,37 @@ REV_API void rev_audio_volume(int64_t pct, int line, int col) {
     _snwprintf(cmd, 64, L"setaudio rev_audio volume to %d", (int)(pct * 10));
     mciSendStringW(cmd, NULL, 0, NULL);
 }
+REV_API void rev_ui_app_window(rev_str title, rev_str url, int64_t w, int64_t h, int line, int col) {
+    (void)title; (void)line; (void)col;
+    wchar_t *wu = rev_to_wide(url);
+    wchar_t tmp[MAX_PATH], profile[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf(profile, MAX_PATH, L"%srev_app_%lu", tmp, (unsigned long)GetCurrentProcessId());
+    const wchar_t *candidates[] = {
+        L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        L"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+        L"msedge.exe"
+    };
+    wchar_t cmd[2048];
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    bool started = false;
+    for (int i = 0; i < 3; i++) {
+        _snwprintf(cmd, 2048,
+            L"\"%s\" --app=%s --window-size=%d,%d --user-data-dir=\"%s\" --no-first-run --no-default-browser-check",
+            candidates[i], wu, (int)w, (int)h, profile);
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            started = true;
+            break;
+        }
+    }
+    rev_free(wu, (int64_t)wcslen(wu) + 1, sizeof(wchar_t));
+    if (started) {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+}
 #endif
 #endif
 

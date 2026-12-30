@@ -66,6 +66,7 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("chan_close", vec![int()], Ty::Nothing),
         f("chan_free", vec![int()], Ty::Nothing),
         // Native Desktop UI & Audio
+        f("ui_app_window", vec![Ty::Str, Ty::Str, int(), int()], Ty::Nothing),
         f("ui_window", vec![Ty::Str, int(), int()], int()),
         f("ui_label", vec![int(), Ty::Str, int(), int(), int(), int()], int()),
         f("ui_button", vec![int(), Ty::Str, int(), int(), int(), int()], int()),
