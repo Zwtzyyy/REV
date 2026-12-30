@@ -1,0 +1,17 @@
+fn main() {
+    let empty: [str] = []
+    print(len(join(empty, ",")), len(join(["", ""], "")), join(["", "a", ""], "::"))
+    # expect: 0 0 ::a::
+    let part = "12345678901"
+    var small = join([clone(part), clone(part)], "-")
+    print(small, len(small))
+    # expect: 12345678901-12345678901 23
+    small += "!"
+    let large = join([clone(small), "end"], "")
+    print(large, len(large))
+    # expect: 12345678901-12345678901!end 27
+    print(json_escape("a" + char_from(0) + char_from(31) + "\n\"\\z"))
+    # expect: a\u0000\u001f\n\"\\z
+    print(json_escape("a long plain filename without escapes.flac"))
+    # expect: a long plain filename without escapes.flac
+}

@@ -631,10 +631,32 @@ REV_API L_rev_str rev_lines(rev_str s, int line, int col) {
     return r;
 }
 REV_API rev_str rev_join(L_rev_str l, rev_str sep, int line, int col) {
+    (void)line; (void)col;
     rev_str r = {0};
-    for (int64_t i = 0; i < l.len; i++) {
-        if (i) rev_put_str(&r, sep);
-        rev_put_str(&r, l.ptr[i]);
+    if (!l.len) return r;
+    int64_t gap = rev_str_len(sep), total;
+    if (__builtin_mul_overflow(l.len - 1, gap, &total)) rev_panic_memory();
+    for (int64_t i = 0; i < l.len; ++i) {
+        if (__builtin_add_overflow(total, rev_str_len(l.ptr[i]), &total)) rev_panic_memory();
+    }
+    if (total > INT64_MAX / 2 || (uint64_t)total > SIZE_MAX) rev_panic_memory();
+    if (!total) return r;
+    if (total <= 23) r.tag = (uint8_t)(0x80 | total);
+    else {
+        r.ptr = rev_alloc(total, 1);
+        r.len = r.cap = total;
+    }
+    char *dst = rev_str_mptr(&r);
+    for (int64_t i = 0; i < l.len; ++i) {
+        if (i && gap) {
+            memcpy(dst, rev_str_ptr(&sep), (size_t)gap);
+            dst += gap;
+        }
+        int64_t n = rev_str_len(l.ptr[i]);
+        if (n) {
+            memcpy(dst, rev_str_ptr(&l.ptr[i]), (size_t)n);
+            dst += n;
+        }
     }
     return r;
 }
@@ -740,14 +762,23 @@ REV_API rev_str rev_json_escape(rev_str s, int line, int col) {
     rev_str out = {0};
     int64_t n = rev_str_len(s);
     const char *p = rev_str_ptr(&s);
+    int64_t start = 0;
     for (int64_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)p[i];
+        if (c >= 32 && c != '"' && c != '\\') continue;
+        if (i > start) rev_put(&out, p + start, i - start);
+        start = i + 1;
         if (c == '"' || c == '\\') { char b[2] = {'\\', (char)c}; rev_put(&out, b, 2); }
         else if (c == '\n') rev_put(&out, "\\n", 2);
         else if (c == '\r') rev_put(&out, "\\r", 2);
         else if (c == '\t') rev_put(&out, "\\t", 2);
-        else rev_put(&out, (const char *)&p[i], 1);
+        else {
+            static const char hex[] = "0123456789abcdef";
+            char esc[] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
+            rev_put(&out, esc, 6);
+        }
     }
+    if (start < n) rev_put(&out, p + start, n - start);
     return out;
 }
 
@@ -794,7 +825,7 @@ static void rev_net_init(void) {
     }
 #endif
 }
-REV_API bool rev_tcp_listen(int64_t port, int64_t *out_fd, rev_str *err_out, int line, int col) {
+REV_FN bool rev_listen_at(uint32_t address, int64_t port, int64_t *out_fd, rev_str *err_out, int line, int col) {
     (void)line; (void)col;
     rev_net_init();
     int64_t s = (int64_t)socket(AF_INET, SOCK_STREAM, 0);
@@ -804,7 +835,7 @@ REV_API bool rev_tcp_listen(int64_t port, int64_t *out_fd, rev_str *err_out, int
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_addr.s_addr = htonl(address);
     addr.sin_port = htons((uint16_t)port);
     if (bind((int)s, (struct sockaddr *)&addr, sizeof addr) != 0 || listen((int)s, 128) != 0) {
 #ifdef _WIN32
@@ -817,6 +848,13 @@ REV_API bool rev_tcp_listen(int64_t port, int64_t *out_fd, rev_str *err_out, int
     }
     *out_fd = s;
     return true;
+}
+REV_API bool rev_tcp_listen(int64_t port, int64_t *fd, rev_str *err, int line, int col) {
+    return rev_listen_at(INADDR_ANY, port, fd, err, line, col);
+}
+REV_API bool rev_tcp_listen_local(int64_t port, int64_t *fd, rev_str *err, int line, int col) {
+    if (port < 0 || port > 65535) { *err = rev_copy("invalid port", 12); return false; }
+    return rev_listen_at(INADDR_LOOPBACK, port, fd, err, line, col);
 }
 REV_API bool rev_tcp_accept(int64_t listener, int64_t *out_fd, rev_str *err_out, int line, int col) {
     (void)line; (void)col;

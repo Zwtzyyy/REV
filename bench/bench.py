@@ -1,7 +1,6 @@
 """Compares Rev with C++ (same GCC, same -O3). Usage: python bench/bench.py [runs]
 
-Rev checks every index and every integer operation; the C++ versions check
-nothing. Times are the best of several runs, taken one at a time.
+Rev may eliminate checks when it proves operations safe. The C++ programs\nuse ordinary optimized builds. Times are the best of several runs, taken one at a time.
 """
 import ctypes, os, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -43,8 +42,8 @@ def main():
             for _ in range(runs):  # alternate, so slow moments hit both
                 rs.append(run(a))
                 cs.append(run(b))
-            if rs[0][2] != cs[0][2]:
-                sys.exit(f"{src.stem}: different answers: {rs[0][2]} / {cs[0][2]}")
+                if rs[-1][2] != cs[-1][2]:
+                    sys.exit(f"{src.stem}: different answers: {rs[-1][2]} / {cs[-1][2]}")
             r, c = min(rs), min(cs)
             print(f"{src.stem:10}{r[0]:8.3f}{c[0]:8.3f}{r[0] / c[0]:7.2f}{r[1]:9.1f}{c[1]:9.1f}{a.stat().st_size / 1e3:9.0f}{b.stat().st_size / 1e3:9.0f}", flush=True)
 

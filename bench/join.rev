@@ -1,0 +1,10 @@
+fn main() {
+    var names: [str] = []
+    for i in 0..500000 { names.push("track-{i}.flac") }
+    var total = 0
+    for i in 0..24 {
+        let catalog = join(names, "\n")
+        total += len(catalog)
+    }
+    print(total)
+}

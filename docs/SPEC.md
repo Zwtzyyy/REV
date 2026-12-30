@@ -227,6 +227,13 @@ UTF-8 on every system.
 | `strip_prefix(s, prefix)` | `Option[str]` |
 | `contains`, `starts_with`, `ends_with` | `bool` |
 
+### Local networking
+
+`tcp_listen_local(port: int) -> Result[int]` binds IPv4 loopback only
+(`127.0.0.1`). The valid port range is 0 through 65535. Use `tcp_accept`
+and `tcp_close` as with `tcp_listen`, which binds all IPv4 interfaces.
+Other processes on the same machine can still connect.
+
 ## 9. Known gaps in 0.2
 
 - Unbounded recursion ends in an operating-system stack overflow. The guard page

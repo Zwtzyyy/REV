@@ -46,6 +46,7 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("to_hex", vec![int()], Ty::Str),
         // Networking & HTTP
         f("tcp_listen", vec![int()], result(int())),
+        f("tcp_listen_local", vec![int()], result(int())),
         f("tcp_accept", vec![int()], result(int())),
         f("tcp_connect", vec![Ty::Str, int()], result(int())),
         f("tcp_send", vec![int(), Ty::Str], result(int())),

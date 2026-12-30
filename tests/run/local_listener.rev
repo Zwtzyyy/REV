@@ -1,0 +1,10 @@
+fn main() -> Result {
+    let fd = tcp_listen_local(0)?
+    tcp_close(fd)
+    match tcp_listen_local(65536) {
+        ok(other) { tcp_close(other) }
+        error(msg) { print(msg) }
+    }
+    # expect: invalid port
+    return ok()
+}

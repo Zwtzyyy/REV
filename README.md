@@ -1,4 +1,4 @@
-# Rev (working name)
+# REV
 
 A strict, memory-safe language that compiles to native code. No garbage
 collector, no lifetime annotations, no semicolons.
@@ -14,6 +14,17 @@ fn main() {
     print("{ada.name} has {ada.hp} hp")
 }
 ```
+
+## Design priorities
+
+Keep programs fast, small and memory-safe by default. Track execution time,
+peak memory and shipped size together. For desktop software, count the UI
+processes and assets too. Compare equivalent work and verify the answers.
+Keep runtime checks unless the compiler can prove the operation safe.
+
+The immediate focus is native applications and their libraries. Longer-term
+targets include freestanding OS code and GPU compute. Those targets still
+need dedicated compiler and runtime support.
 
 ## Use it
 
