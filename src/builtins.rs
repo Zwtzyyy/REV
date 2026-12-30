@@ -17,6 +17,7 @@ pub struct Native {
 
 pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
     let int = || Ty::Int(IntTy::INT);
+    let bool_ty = || Ty::Bool;
     let float = || Ty::Float(64);
     let texts = || Ty::List(Box::new(Ty::Str));
     let option = |t| Ty::Option(Box::new(t));
@@ -64,6 +65,23 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("chan_recv", vec![int()], option(Ty::Str)),
         f("chan_close", vec![int()], Ty::Nothing),
         f("chan_free", vec![int()], Ty::Nothing),
+        // Native Desktop UI & Audio
+        f("ui_window", vec![Ty::Str, int(), int()], int()),
+        f("ui_label", vec![int(), Ty::Str, int(), int(), int(), int()], int()),
+        f("ui_button", vec![int(), Ty::Str, int(), int(), int(), int()], int()),
+        f("ui_input", vec![int(), Ty::Str, int(), int(), int(), int()], int()),
+        f("ui_list", vec![int(), int(), int(), int(), int()], int()),
+        f("ui_list_clear", vec![int()], Ty::Nothing),
+        f("ui_list_add", vec![int(), Ty::Str], Ty::Nothing),
+        f("ui_list_sel", vec![int()], int()),
+        f("ui_set_text", vec![int(), Ty::Str], Ty::Nothing),
+        f("ui_get_text", vec![int()], Ty::Str),
+        f("ui_poll", vec![], int()),
+        f("audio_play", vec![Ty::Str], bool_ty()),
+        f("audio_pause", vec![], Ty::Nothing),
+        f("audio_resume", vec![], Ty::Nothing),
+        f("audio_stop", vec![], Ty::Nothing),
+        f("audio_volume", vec![int()], Ty::Nothing),
         // JSON
         f("json_get", vec![Ty::Str, Ty::Str], option(Ty::Str)),
         f("json_escape", vec![Ty::Str], Ty::Str),

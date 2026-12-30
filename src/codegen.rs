@@ -45,6 +45,7 @@ struct Gen<'a> {
     hoisted_ptrs: HashMap<LocalId, String>,
     unsafe_depth: usize,
     uses_net: bool,
+    uses_ui: bool,
     spawn_wrappers: String,
 }
 
@@ -87,6 +88,7 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         hoisted_ptrs: HashMap::new(),
         unsafe_depth: 0,
         uses_net: false,
+        uses_ui: false,
         spawn_wrappers: String::new(),
     };
     for (idx, f) in p.funcs.iter().enumerate() {
@@ -108,9 +110,15 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         Ty::Nothing => format!("{}();", fn_name(main)),
         _ => format!("{} r = {}();\n    if (r.tag == 2) return rev_failed(r.u.v2.f0);", g.ty_name(&main.ret), fn_name(main)),
     };
-    let net_def = if g.uses_net { "#define REV_NET\n" } else { "" };
+    let mut defs = String::new();
+    if g.uses_net {
+        defs.push_str("#define REV_NET\n");
+    }
+    if g.uses_ui {
+        defs.push_str("#define REV_UI\n");
+    }
     format!(
-        "{net_def}{RUNTIME}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
+        "{defs}{RUNTIME}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
          int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {}\n    return rev_finish();\n}}\n",
         c_string(&src.name),
         g.out,
@@ -1142,6 +1150,9 @@ impl<'a> Gen<'a> {
             Op::Native(n) => {
                 if n.name.starts_with("tcp_") || n.name.starts_with("http_") {
                     self.uses_net = true;
+                }
+                if n.name.starts_with("ui_") || n.name.starts_with("audio_") {
+                    self.uses_ui = true;
                 }
                 let mut list = v;
                 let (some, none) = match &e.ty {

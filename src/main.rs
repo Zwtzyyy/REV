@@ -258,8 +258,11 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         }
         if cfg!(windows) {
             cmd.arg("-static");
-            if code.starts_with("#define REV_NET") {
+            if code.contains("#define REV_NET\n") {
                 cmd.arg("-lws2_32");
+            }
+            if code.contains("#define REV_UI\n") {
+                cmd.args(["-luser32", "-lgdi32", "-lwinmm"]);
             }
         } else {
             cmd.args(["-fstack-clash-protection", "-lm", "-lpthread"]);

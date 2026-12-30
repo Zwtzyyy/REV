@@ -15,6 +15,10 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
+#ifdef REV_UI
+#include <windows.h>
+#include <mmsystem.h>
+#endif
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -245,7 +249,7 @@ static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool i
  * holds the error message instead when they return false. */
 
 #ifdef _WIN32
-#ifndef REV_NET
+#if !defined(REV_NET) && !defined(REV_UI)
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
 __declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
@@ -1079,6 +1083,191 @@ REV_API void rev_chan_free(int64_t h, int line, int col) {
     if (c->cap) rev_free(c->items, c->cap, sizeof(rev_str));
     rev_free(c, 1, sizeof(rev_chan));
 }
+
+/* ---- Native Desktop UI & Audio ---- */
+#ifdef REV_UI
+#ifdef _WIN32
+static HWND rev_ui_ctrls[256];
+static int rev_ui_count = 1;
+static int rev_ui_ev_q[256];
+static int rev_ui_ev_head = 0, rev_ui_ev_tail = 0;
+static HBRUSH rev_ui_bg_brush = NULL;
+static HBRUSH rev_ui_ctrl_brush = NULL;
+static HFONT rev_ui_font = NULL;
+
+static void rev_ui_push_ev(int id) {
+    int next = (rev_ui_ev_tail + 1) & 255;
+    if (next != rev_ui_ev_head) {
+        rev_ui_ev_q[rev_ui_ev_tail] = id;
+        rev_ui_ev_tail = next;
+    }
+}
+
+static LRESULT CALLBACK rev_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_COMMAND: {
+        int id = (int)LOWORD(wp);
+        int code = (int)HIWORD(wp);
+        if (code == BN_CLICKED || code == EN_CHANGE || code == LBN_DBLCLK || code == LBN_SELCHANGE) {
+            rev_ui_push_ev(id);
+        }
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        HDC hdc = (HDC)wp;
+        SetTextColor(hdc, RGB(243, 244, 246));
+        SetBkColor(hdc, msg == WM_CTLCOLORSTATIC ? RGB(13, 14, 18) : RGB(24, 27, 36));
+        return (LRESULT)(msg == WM_CTLCOLORSTATIC ? rev_ui_bg_brush : rev_ui_ctrl_brush);
+    }
+    case WM_DESTROY:
+        rev_ui_push_ev(-1);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static wchar_t *rev_to_wide(rev_str s) {
+    int64_t n = rev_str_len(s);
+    char *u = rev_to_cstr(s);
+    int wn = MultiByteToWideChar(65001, 0, u, -1, NULL, 0);
+    wchar_t *w = (wchar_t *)rev_alloc(wn > 0 ? wn : 1, sizeof(wchar_t));
+    MultiByteToWideChar(65001, 0, u, -1, w, wn);
+    rev_free(u, n + 1, 1);
+    return w;
+}
+
+REV_API int64_t rev_ui_window(rev_str title, int64_t w, int64_t h, int line, int col) {
+    (void)line; (void)col;
+    rev_ui_bg_brush = CreateSolidBrush(RGB(13, 14, 18));
+    rev_ui_ctrl_brush = CreateSolidBrush(RGB(24, 27, 36));
+    rev_ui_font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = rev_ui_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"REV_WINDOW";
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.hbrBackground = rev_ui_bg_brush;
+    RegisterClassW(&wc);
+    wchar_t *wt = rev_to_wide(title);
+    HWND hwnd = CreateWindowExW(0, L"REV_WINDOW", wt, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, (int)w, (int)h, NULL, NULL, wc.hInstance, NULL);
+    rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
+    int id = rev_ui_count < 256 ? rev_ui_count++ : 255;
+    rev_ui_ctrls[id] = hwnd;
+    return (int64_t)id;
+}
+
+static int64_t rev_ui_add_ctrl(int64_t parent, const wchar_t *cls, rev_str text, DWORD style, int64_t x, int64_t y, int64_t w, int64_t h) {
+    int id = rev_ui_count < 256 ? rev_ui_count++ : 255;
+    wchar_t *wt = rev_to_wide(text);
+    HWND c = CreateWindowExW(0, cls, wt, WS_CHILD | WS_VISIBLE | style,
+        (int)x, (int)y, (int)w, (int)h, rev_ui_ctrls[parent], (HMENU)(uintptr_t)id, GetModuleHandleW(NULL), NULL);
+    rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
+    SendMessageW(c, WM_SETFONT, (WPARAM)rev_ui_font, TRUE);
+    rev_ui_ctrls[id] = c;
+    return (int64_t)id;
+}
+
+REV_API int64_t rev_ui_label(int64_t p, rev_str t, int64_t x, int64_t y, int64_t w, int64_t h, int line, int col) {
+    (void)line; (void)col;
+    return rev_ui_add_ctrl(p, L"STATIC", t, 0, x, y, w, h);
+}
+REV_API int64_t rev_ui_button(int64_t p, rev_str t, int64_t x, int64_t y, int64_t w, int64_t h, int line, int col) {
+    (void)line; (void)col;
+    return rev_ui_add_ctrl(p, L"BUTTON", t, BS_PUSHBUTTON, x, y, w, h);
+}
+REV_API int64_t rev_ui_input(int64_t p, rev_str t, int64_t x, int64_t y, int64_t w, int64_t h, int line, int col) {
+    (void)line; (void)col;
+    return rev_ui_add_ctrl(p, L"EDIT", t, WS_BORDER | ES_AUTOHSCROLL, x, y, w, h);
+}
+REV_API int64_t rev_ui_list(int64_t p, int64_t x, int64_t y, int64_t w, int64_t h, int line, int col) {
+    (void)line; (void)col;
+    return rev_ui_add_ctrl(p, L"LISTBOX", (rev_str){0}, WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, x, y, w, h);
+}
+REV_API void rev_ui_list_clear(int64_t id, int line, int col) {
+    (void)line; (void)col;
+    SendMessageW(rev_ui_ctrls[id], LB_RESETCONTENT, 0, 0);
+}
+REV_API void rev_ui_list_add(int64_t id, rev_str item, int line, int col) {
+    (void)line; (void)col;
+    wchar_t *wt = rev_to_wide(item);
+    SendMessageW(rev_ui_ctrls[id], LB_ADDSTRING, 0, (LPARAM)wt);
+    rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
+}
+REV_API int64_t rev_ui_list_sel(int64_t id, int line, int col) {
+    (void)line; (void)col;
+    return (int64_t)(int)SendMessageW(rev_ui_ctrls[id], LB_GETCURSEL, 0, 0);
+}
+REV_API void rev_ui_set_text(int64_t id, rev_str text, int line, int col) {
+    (void)line; (void)col;
+    wchar_t *wt = rev_to_wide(text);
+    SetWindowTextW(rev_ui_ctrls[id], wt);
+    rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
+}
+REV_API rev_str rev_ui_get_text(int64_t id, int line, int col) {
+    (void)line; (void)col;
+    HWND c = rev_ui_ctrls[id];
+    int len = GetWindowTextLengthW(c);
+    if (len <= 0) return (rev_str){0};
+    wchar_t *w = (wchar_t *)rev_alloc((int64_t)len + 1, sizeof(wchar_t));
+    GetWindowTextW(c, w, len + 1);
+    int u8len = WideCharToMultiByte(65001, 0, w, len, NULL, 0, NULL, NULL);
+    char *u8 = (char *)rev_alloc(u8len > 0 ? u8len : 1, 1);
+    WideCharToMultiByte(65001, 0, w, len, u8, u8len, NULL, NULL);
+    rev_str r = rev_copy(u8, (int64_t)u8len);
+    rev_free(u8, u8len > 0 ? u8len : 1, 1);
+    rev_free(w, (int64_t)len + 1, sizeof(wchar_t));
+    return r;
+}
+REV_API int64_t rev_ui_poll(int line, int col) {
+    (void)line; (void)col;
+    if (rev_ui_ev_head == rev_ui_ev_tail) {
+        MSG msg;
+        if (GetMessageW(&msg, NULL, 0, 0) <= 0) return -1;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return -1;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (rev_ui_ev_head != rev_ui_ev_tail) {
+        int ev = rev_ui_ev_q[rev_ui_ev_head];
+        rev_ui_ev_head = (rev_ui_ev_head + 1) & 255;
+        return (int64_t)ev;
+    }
+    return 0;
+}
+REV_API bool rev_audio_play(rev_str path, int line, int col) {
+    (void)line; (void)col;
+    mciSendStringW(L"close rev_audio", NULL, 0, NULL);
+    wchar_t *wp = rev_to_wide(path);
+    size_t cmd_len = wcslen(wp) + 64;
+    wchar_t *cmd = (wchar_t *)rev_alloc((int64_t)cmd_len, sizeof(wchar_t));
+    _snwprintf(cmd, cmd_len, L"open \"%s\" alias rev_audio", wp);
+    MCIERROR err = mciSendStringW(cmd, NULL, 0, NULL);
+    rev_free(cmd, (int64_t)cmd_len, sizeof(wchar_t));
+    rev_free(wp, (int64_t)wcslen(wp) + 1, sizeof(wchar_t));
+    if (err != 0) return false;
+    return mciSendStringW(L"play rev_audio", NULL, 0, NULL) == 0;
+}
+REV_API void rev_audio_pause(int line, int col) { (void)line; (void)col; mciSendStringW(L"pause rev_audio", NULL, 0, NULL); }
+REV_API void rev_audio_resume(int line, int col) { (void)line; (void)col; mciSendStringW(L"resume rev_audio", NULL, 0, NULL); }
+REV_API void rev_audio_stop(int line, int col) { (void)line; (void)col; mciSendStringW(L"close rev_audio", NULL, 0, NULL); }
+REV_API void rev_audio_volume(int64_t pct, int line, int col) {
+    (void)line; (void)col;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    wchar_t cmd[64];
+    _snwprintf(cmd, 64, L"setaudio rev_audio volume to %d", (int)(pct * 10));
+    mciSendStringW(cmd, NULL, 0, NULL);
+}
+#endif
+#endif
 
 /* ---- start and end ---- */
 
