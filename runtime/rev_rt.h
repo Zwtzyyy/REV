@@ -856,7 +856,175 @@ REV_API void rev_tcp_close(int64_t sock, int line, int col) {
     close((int)sock);
 #endif
 }
+REV_API bool rev_http_reply(int64_t sock, int64_t status, rev_str ctype, rev_str body, int64_t *out_n, rev_str *err_out, int line, int col) {
+    const char *reason = status == 200 ? "OK" : status == 404 ? "Not Found" : status == 400 ? "Bad Request" : "OK";
+    rev_str resp = {0};
+    char hdr[128];
+    int n = snprintf(hdr, sizeof hdr, "HTTP/1.1 %" PRId64 " %s\r\nContent-Type: ", status, reason);
+    rev_put(&resp, hdr, n);
+    rev_put_str(&resp, ctype);
+    n = snprintf(hdr, sizeof hdr, "\r\nContent-Length: %" PRId64 "\r\nConnection: close\r\n\r\n", rev_str_len(body));
+    rev_put(&resp, hdr, n);
+    rev_put_str(&resp, body);
+    bool ok = rev_tcp_send(sock, resp, out_n, err_out, line, col);
+    rev_drop_str(&resp);
+    return ok;
+}
+REV_API bool rev_http_get(rev_str url, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    int64_t ulen = rev_str_len(url);
+    const char *up = rev_str_ptr(&url);
+    if (ulen >= 7 && memcmp(up, "http://", 7) == 0) { up += 7; ulen -= 7; }
+    int64_t slash = 0;
+    while (slash < ulen && up[slash] != '/') slash++;
+    int64_t colon = 0;
+    while (colon < slash && up[colon] != ':') colon++;
+    rev_str host = rev_copy(up, colon);
+    int64_t port = 80;
+    if (colon < slash) {
+        port = 0;
+        for (int64_t i = colon + 1; i < slash; i++) {
+            if (up[i] >= '0' && up[i] <= '9') port = port * 10 + (up[i] - '0');
+        }
+        if (port <= 0) port = 80;
+    }
+    int64_t fd = 0;
+    rev_str err = {0};
+    if (!rev_tcp_connect(host, port, &fd, &err, line, col)) {
+        rev_drop_str(&host);
+        *out = err;
+        return false;
+    }
+    rev_str req = {0};
+    rev_put(&req, "GET ", 4);
+    if (slash < ulen) rev_put(&req, up + slash, ulen - slash);
+    else rev_put(&req, "/", 1);
+    rev_put(&req, " HTTP/1.1\r\nHost: ", 17);
+    rev_put_str(&req, host);
+    rev_put(&req, "\r\nConnection: close\r\n\r\n", 23);
+    rev_drop_str(&host);
+    int64_t sent = 0;
+    if (!rev_tcp_send(fd, req, &sent, &err, line, col)) {
+        rev_drop_str(&req);
+        rev_tcp_close(fd, line, col);
+        *out = err;
+        return false;
+    }
+    rev_drop_str(&req);
+    rev_str raw = {0};
+    for (;;) {
+        char buf[4096];
+        int r = recv((int)fd, buf, sizeof buf, 0);
+        if (r <= 0) break;
+        rev_put(&raw, buf, (int64_t)r);
+    }
+    rev_tcp_close(fd, line, col);
+    int64_t sep = rev_find(raw, (rev_str){(char *)"\r\n\r\n", 4, 0}, 0);
+    if (sep >= 0) {
+        int64_t rlen = rev_str_len(raw);
+        *out = rev_copy(rev_str_ptr(&raw) + sep + 4, rlen - (sep + 4));
+        rev_drop_str(&raw);
+    } else {
+        *out = raw;
+    }
+    return true;
+}
 #endif
+
+/* ---- atomics & channels ---- */
+
+REV_API int64_t rev_atomic_new(int64_t v, int line, int col) {
+    (void)line; (void)col;
+    int64_t *p = (int64_t *)rev_alloc(1, sizeof(int64_t));
+    *p = v;
+    return (int64_t)(uintptr_t)p;
+}
+REV_API int64_t rev_atomic_load(int64_t h, int line, int col) {
+    (void)line; (void)col;
+    return __atomic_load_n((int64_t *)(uintptr_t)h, __ATOMIC_SEQ_CST);
+}
+REV_API void rev_atomic_store(int64_t h, int64_t v, int line, int col) {
+    (void)line; (void)col;
+    __atomic_store_n((int64_t *)(uintptr_t)h, v, __ATOMIC_SEQ_CST);
+}
+REV_API int64_t rev_atomic_add(int64_t h, int64_t d, int line, int col) {
+    (void)line; (void)col;
+    return __atomic_add_fetch((int64_t *)(uintptr_t)h, d, __ATOMIC_SEQ_CST);
+}
+REV_API void rev_atomic_free(int64_t h, int line, int col) {
+    (void)line; (void)col;
+    rev_free((void *)(uintptr_t)h, 1, sizeof(int64_t));
+}
+
+typedef struct {
+    int lock;
+    bool closed;
+    rev_str *items;
+    int64_t head, tail, len, cap;
+} rev_chan;
+
+REV_FN void rev_chan_lock(rev_chan *c) {
+    while (__atomic_exchange_n(&c->lock, 1, __ATOMIC_ACQUIRE)) {}
+}
+REV_FN void rev_chan_unlock(rev_chan *c) {
+    __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
+}
+REV_API int64_t rev_chan_new(int line, int col) {
+    (void)line; (void)col;
+    rev_chan *c = (rev_chan *)rev_alloc(1, sizeof(rev_chan));
+    memset(c, 0, sizeof(rev_chan));
+    return (int64_t)(uintptr_t)c;
+}
+REV_API void rev_chan_send(int64_t h, rev_str msg, int line, int col) {
+    (void)line; (void)col;
+    rev_chan *c = (rev_chan *)(uintptr_t)h;
+    rev_str copy = rev_copy(rev_str_ptr(&msg), rev_str_len(msg));
+    rev_chan_lock(c);
+    if (c->len == c->cap) {
+        int64_t ncap = c->cap ? c->cap * 2 : 16;
+        rev_str *ni = (rev_str *)rev_alloc(ncap, sizeof(rev_str));
+        for (int64_t i = 0; i < c->len; i++) ni[i] = c->items[(c->head + i) % c->cap];
+        if (c->cap) rev_free(c->items, c->cap, sizeof(rev_str));
+        c->items = ni; c->head = 0; c->tail = c->len; c->cap = ncap;
+    }
+    c->items[c->tail] = copy;
+    c->tail = (c->tail + 1) % c->cap;
+    c->len++;
+    rev_chan_unlock(c);
+}
+REV_API bool rev_chan_recv(int64_t h, rev_str *out, int line, int col) {
+    rev_chan *c = (rev_chan *)(uintptr_t)h;
+    for (;;) {
+        rev_chan_lock(c);
+        if (c->len > 0) {
+            *out = c->items[c->head];
+            c->head = (c->head + 1) % c->cap;
+            c->len--;
+            rev_chan_unlock(c);
+            return true;
+        }
+        if (c->closed) {
+            rev_chan_unlock(c);
+            return false;
+        }
+        rev_chan_unlock(c);
+        rev_sleep_ms(1, line, col);
+    }
+}
+REV_API void rev_chan_close(int64_t h, int line, int col) {
+    (void)line; (void)col;
+    rev_chan *c = (rev_chan *)(uintptr_t)h;
+    rev_chan_lock(c);
+    c->closed = true;
+    rev_chan_unlock(c);
+}
+REV_API void rev_chan_free(int64_t h, int line, int col) {
+    (void)line; (void)col;
+    rev_chan *c = (rev_chan *)(uintptr_t)h;
+    for (int64_t i = 0; i < c->len; i++) rev_drop_str(&c->items[(c->head + i) % c->cap]);
+    if (c->cap) rev_free(c->items, c->cap, sizeof(rev_str));
+    rev_free(c, 1, sizeof(rev_chan));
+}
 
 /* ---- start and end ---- */
 

@@ -42,13 +42,26 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("char_from", vec![int()], Ty::Str),
         f("parse_hex", vec![Ty::Str], option(int())),
         f("to_hex", vec![int()], Ty::Str),
-        // Networking
+        // Networking & HTTP
         f("tcp_listen", vec![int()], result(int())),
         f("tcp_accept", vec![int()], result(int())),
         f("tcp_connect", vec![Ty::Str, int()], result(int())),
         f("tcp_send", vec![int(), Ty::Str], result(int())),
         f("tcp_recv", vec![int(), int()], result(Ty::Str)),
         f("tcp_close", vec![int()], Ty::Nothing),
+        f("http_get", vec![Ty::Str], result(Ty::Str)),
+        f("http_reply", vec![int(), int(), Ty::Str, Ty::Str], result(int())),
+        // Atomics & Channels
+        f("atomic_new", vec![int()], int()),
+        f("atomic_load", vec![int()], int()),
+        f("atomic_store", vec![int(), int()], Ty::Nothing),
+        f("atomic_add", vec![int(), int()], int()),
+        f("atomic_free", vec![int()], Ty::Nothing),
+        f("chan_new", vec![], int()),
+        f("chan_send", vec![int(), Ty::Str], Ty::Nothing),
+        f("chan_recv", vec![int()], option(Ty::Str)),
+        f("chan_close", vec![int()], Ty::Nothing),
+        f("chan_free", vec![int()], Ty::Nothing),
         // JSON
         f("json_get", vec![Ty::Str, Ty::Str], option(Ty::Str)),
         f("json_escape", vec![Ty::Str], Ty::Str),

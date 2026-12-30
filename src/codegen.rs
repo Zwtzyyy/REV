@@ -1140,7 +1140,7 @@ impl<'a> Gen<'a> {
                 self.save(&e.ty, &code)
             }
             Op::Native(n) => {
-                if n.name.starts_with("tcp_") {
+                if n.name.starts_with("tcp_") || n.name.starts_with("http_") {
                     self.uses_net = true;
                 }
                 let mut list = v;
@@ -1150,7 +1150,7 @@ impl<'a> Gen<'a> {
                         (self.built(&e.ty, 1, std::slice::from_ref(&out)), Some((vec![out.clone()], self.built(&e.ty, 0, &[]))))
                     }
                     Ty::Result(t) => {
-                        if **t != Ty::Nothing && **t != Ty::Str && n.name.starts_with("tcp_") {
+                        if **t != Ty::Nothing && **t != Ty::Str && (n.name.starts_with("tcp_") || n.name == "http_reply") {
                             let ok_out = self.save(t, "{0}");
                             let err_out = self.save(&Ty::Str, "{0}");
                             let ok = self.built(&e.ty, 0, std::slice::from_ref(&ok_out));

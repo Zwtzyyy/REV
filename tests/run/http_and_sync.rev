@@ -1,0 +1,48 @@
+fn worker(ch: int, counter: int) {
+    for i in 0..3 {
+        chan_send(ch, "msg_{i}")
+        let _ = atomic_add(counter, 10)
+    }
+}
+
+fn http_server(port: int) -> Result {
+    let srv = tcp_listen(port)?
+    let cli = tcp_accept(srv)?
+    let _req = tcp_recv(cli, 1024)?
+    let _ = http_reply(cli, 200, "application/json", "{{\"status\":\"ok\"}}")?
+    tcp_close(cli)
+    tcp_close(srv)
+    return ok()
+}
+
+fn main() -> Result {
+    let counter = atomic_new(0)
+    let ch = chan_new()
+    let t = spawn worker(ch, counter)
+    t.join()
+    chan_close(ch)
+    var got = 0
+    while true {
+        match chan_recv(ch) {
+            some(m) {
+                got += 1
+                if got == 3 {
+                    print(m, atomic_load(counter))
+                }
+            }
+            none { break }
+        }
+    }
+    chan_free(ch)
+    atomic_free(counter)
+
+    let port = 45782
+    let srv = spawn http_server(port)
+    sleep_ms(30)
+    let body = http_get("http://127.0.0.1:45782/hello")?
+    srv.join()?
+    print(json_get(body, "status").get_or("err"))
+    return ok()
+}
+# expect: msg_2 30
+# expect: ok

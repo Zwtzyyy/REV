@@ -110,8 +110,75 @@ pub struct ProgramProof {
     pub funcs: Vec<FuncProof>,
 }
 
+#[derive(Clone)]
+struct FuncSummary {
+    param_ivs: Vec<Interval>,
+    param_min_len: Vec<Option<i128>>,
+    ret_iv: Interval,
+    ret_min_len: Option<i128>,
+}
+
+impl FuncSummary {
+    fn new(f: &Func) -> Self {
+        Self {
+            param_ivs: vec![Interval::EMPTY; f.params.len()],
+            param_min_len: vec![None; f.params.len()],
+            ret_iv: Interval::EMPTY,
+            ret_min_len: None,
+        }
+    }
+
+    fn full(f: &Func) -> Self {
+        Self {
+            param_ivs: f.params.iter().map(|&id| Interval::from_ty(&f.locals[id].ty)).collect(),
+            param_min_len: vec![Some(0); f.params.len()],
+            ret_iv: Interval::from_ty(&f.ret),
+            ret_min_len: Some(0),
+        }
+    }
+}
+
 pub fn prove(prog: &Program) -> ProgramProof {
-    ProgramProof { funcs: prog.funcs.iter().map(prove_func).collect() }
+    let mut summaries: Vec<FuncSummary> = prog.funcs.iter().map(FuncSummary::new).collect();
+    for round in 0..4 {
+        let mut next: Vec<FuncSummary> = prog.funcs.iter().map(FuncSummary::new).collect();
+        let mut proofs = Vec::with_capacity(prog.funcs.len());
+        for (idx, f) in prog.funcs.iter().enumerate() {
+            proofs.push(prove_func(idx, f, &summaries[idx], &summaries, &mut next));
+        }
+        if round == 3 {
+            return ProgramProof { funcs: proofs };
+        }
+        let mut changed = false;
+        for (idx, f) in prog.funcs.iter().enumerate() {
+            let old = &summaries[idx];
+            let nw = &mut next[idx];
+            for p in 0..f.params.len() {
+                if old.param_ivs[p] != nw.param_ivs[p] || old.param_min_len[p] != nw.param_min_len[p] {
+                    changed = true;
+                }
+            }
+            if old.ret_iv != nw.ret_iv || old.ret_min_len != nw.ret_min_len {
+                changed = true;
+            }
+            if round == 2 && changed {
+                *nw = FuncSummary::full(f);
+            }
+        }
+        summaries = next;
+        if !changed {
+            // One final clean pass with stabilized summaries.
+            let mut dummy: Vec<FuncSummary> = prog.funcs.iter().map(FuncSummary::new).collect();
+            let proofs = prog
+                .funcs
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| prove_func(idx, f, &summaries[idx], &summaries, &mut dummy))
+                .collect();
+            return ProgramProof { funcs: proofs };
+        }
+    }
+    unreachable!()
 }
 
 #[derive(Clone)]
@@ -169,18 +236,45 @@ impl State {
     }
 }
 
-fn prove_func(f: &Func) -> FuncProof {
-    let mut ctx = Prover { f, proof: FuncProof::default() };
+fn prove_func(
+    my_idx: usize,
+    f: &Func,
+    my_sum: &FuncSummary,
+    all_sums: &[FuncSummary],
+    out_sums: &mut [FuncSummary],
+) -> FuncProof {
+    let mut ctx = Prover {
+        f,
+        my_idx,
+        all_sums,
+        out_sums,
+        record_calls: true,
+        proof: FuncProof::default(),
+    };
     if f.is_extern {
         return ctx.proof;
     }
     let mut state = State::new(f);
+    for (i, &pid) in f.params.iter().enumerate() {
+        if !my_sum.param_ivs[i].is_empty() && matches!(f.locals[pid].ty, Ty::Int(_)) {
+            state.intervals[pid] = my_sum.param_ivs[i];
+        }
+        if let Some(ml) = my_sum.param_min_len[i] {
+            if matches!(f.locals[pid].ty, Ty::List(_)) {
+                state.list_min_len[pid] = ml;
+            }
+        }
+    }
     ctx.stmts(&f.body, &mut state);
     ctx.proof
 }
 
 struct Prover<'a> {
     f: &'a Func,
+    my_idx: usize,
+    all_sums: &'a [FuncSummary],
+    out_sums: &'a mut [FuncSummary],
+    record_calls: bool,
     proof: FuncProof,
 }
 
@@ -523,7 +617,15 @@ impl<'a> Prover<'a> {
                     }
                 }
                 if !cand_lo.is_empty() {
-                    let mut probe = Prover { f: self.f, proof: FuncProof::default() };
+                    let mut dummy_out = self.out_sums.to_vec();
+                    let mut probe = Prover {
+                        f: self.f,
+                        my_idx: self.my_idx,
+                        all_sums: self.all_sums,
+                        out_sums: &mut dummy_out,
+                        record_calls: false,
+                        proof: FuncProof::default(),
+                    };
                     let mut probe_s = state.clone();
                     probe.refine_cond(cond, true, &mut probe_s);
                     let live = probe.stmts(body, &mut probe_s);
@@ -686,7 +788,17 @@ impl<'a> Prover<'a> {
             }
             Stmt::Return(e) => {
                 if let Some(e) = e {
-                    self.expr(e, state);
+                    let iv = self.expr(e, state);
+                    if self.record_calls {
+                        if matches!(e.ty, Ty::Int(_)) {
+                            let sum = &mut self.out_sums[self.my_idx];
+                            sum.ret_iv = sum.ret_iv.join(iv);
+                        } else if matches!(e.ty, Ty::List(_)) {
+                            let ml = self.expr_min_len(e, state);
+                            let sum = &mut self.out_sums[self.my_idx];
+                            sum.ret_min_len = Some(sum.ret_min_len.map_or(ml, |old| old.min(ml)));
+                        }
+                    }
                 }
                 return false;
             }
@@ -698,6 +810,7 @@ impl<'a> Prover<'a> {
     fn expr_min_len(&self, e: &Expr, state: &State) -> i128 {
         match &e.kind {
             ExprKind::Op(Op::List, args) => args.len() as i128,
+            ExprKind::Op(Op::Call(callee), _) => self.all_sums[*callee].ret_min_len.unwrap_or(0),
             ExprKind::Local(id) if matches!(e.ty, Ty::List(_)) => state.list_min_len[*id],
             _ => 0,
         }
@@ -810,6 +923,25 @@ impl<'a> Prover<'a> {
                     }
                 }
                 Interval::new(0, i64::MAX as i128)
+            }
+            Op::Call(callee) | Op::Spawn(callee) => {
+                if self.record_calls {
+                    for (i, a) in args.iter().enumerate() {
+                        if matches!(a.expr.ty, Ty::Int(_)) {
+                            let sum = &mut self.out_sums[*callee];
+                            sum.param_ivs[i] = sum.param_ivs[i].join(arg_ivs[i]);
+                        } else if matches!(a.expr.ty, Ty::List(_)) {
+                            let ml = self.expr_min_len(&a.expr, state);
+                            let sum = &mut self.out_sums[*callee];
+                            sum.param_min_len[i] = Some(sum.param_min_len[i].map_or(ml, |old| old.min(ml)));
+                        }
+                    }
+                }
+                if matches!(op, Op::Call(_)) && !self.all_sums[*callee].ret_iv.is_empty() && matches!(e.ty, Ty::Int(_)) {
+                    self.all_sums[*callee].ret_iv
+                } else {
+                    Interval::from_ty(&e.ty)
+                }
             }
             _ => Interval::from_ty(&e.ty),
         }
