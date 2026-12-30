@@ -1,0 +1,4 @@
+fn main() {
+    let ch = chan_new()
+    atomic_store(ch, 12) # panic: invalid or expired synchronization handle
+}

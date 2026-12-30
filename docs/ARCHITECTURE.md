@@ -3,7 +3,7 @@
 The compiler is written in Rust with no third-party crates.
 
 ```
-source -> lexer -> parser -> check -> own -> codegen -> C -> GCC/Clang -> exe
+source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang -> exe
                     AST       HIR     HIR
 ```
 
@@ -14,6 +14,7 @@ source -> lexer -> parser -> check -> own -> codegen -> C -> GCC/Clang -> exe
 | `src/ast.rs`, `src/parser.rs` | Tokens to syntax tree; recovers to report several errors |
 | `src/hir.rs`, `src/check.rs` | Names, types, mutability; produces a fully typed tree |
 | `src/own.rs` | Moves, exclusive access, frozen loops |
+| `src/prove.rs` | Range analysis for eliminating redundant checks |
 | `src/codegen.rs` | Typed tree to C, including where values are freed |
 | `src/builtins.rs` | Table of library functions written in C |
 | `runtime/rev_rt.h` | Small runtime included in each program |
@@ -72,32 +73,16 @@ overwritten, and any leaked allocation fails the test.
 
 `python bench/bench.py` compares speed, memory and size against C++.
 
-## Benchmarks
+## Native backends and measurements
 
-Rev time divided by C++ time, both GCC 16 `-O3` on Windows, best of 3. Rev checks
-every index and integer operation; the C++ checks nothing.
+The C emitter includes the Win32 drawing helpers from `runtime/desktop.h`
+for UI programs and `runtime/compute.h` for compute programs. Programs
+without these operations do not initialize the desktop or GPU runtime.
+See [native APIs](NATIVE.md) and [benchmarks](PERFORMANCE.md).
 
-| nbody | sieve | strings | collatz | matmul |
-|---|---|---|---|---|
-| 0.94 | 1.30 | 1.33 | 1.42 | 3.41 |
+## Next steps
 
-- Peak memory is within about 3% of C++. Programs are 21 to 24 KB.
-- **matmul** is the real weakness. Index and overflow checks inside the inner loop
-  stop GCC from vectorising it; with both removed it matches C++.
-- **fib** is left out of the table on purpose. Its time swings over 100x with
-  optimiser luck (Rev 0.01 s, C++ 0.39 s), so it proves nothing.
-
-## Roadmap
-
-Each stage ends with tests, benchmarks and an updated spec.
-
-1. **Core and ownership.** Done.
-   Next on speed: prove loop indexes in range in the compiler and drop those
-   checks. This is the fix for matmul.
-2. **Enums, `match`, errors, input, files, text.** Done. Speed is unchanged.
-3. **Generics, maps, sorting, modules.** What programs past a few hundred lines need.
-4. **Calling C libraries.** Opens up windows, graphics and games.
-5. **Networking and tasks.** Servers.
-6. **`unsafe`, fixed arrays, freestanding mode.** First driver-style code.
-7. **A formatter and editor support.**
-8. **A direct backend**, if compile time or the C dependency proves a problem.
+- Extend regression coverage for bounds proofs and profile checked arithmetic.
+- Separate UI state per window and support more layout and accessibility needs.
+- Generalize the fixed compute kernel with typed buffers and explicit dispatch.
+- Expand the freestanding ABI with platform allocator interfaces. See [OS targets](SYSTEMS.md).

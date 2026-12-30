@@ -15,7 +15,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
-#ifdef REV_UI
+#if defined(REV_UI) || defined(REV_COMPUTE)
 #include <windows.h>
 #include <mmsystem.h>
 #endif
@@ -249,7 +249,7 @@ static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool i
  * holds the error message instead when they return false. */
 
 #ifdef _WIN32
-#if !defined(REV_NET) && !defined(REV_UI)
+#if !defined(REV_NET) && !defined(REV_UI) && !defined(REV_COMPUTE)
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
 __declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
@@ -480,6 +480,18 @@ REV_API int64_t rev_byte_at(rev_str s, int64_t i, int line, int col) {
     rev_index(i, n, line, col);
     return (int64_t)(unsigned char)rev_str_ptr(&s)[i];
 }
+REV_API rev_str rev_pack_u32_le(int64_t n, int line, int col) {
+    if (n < 0 || n > UINT32_MAX) rev_panic("value outside u32 range", line, col);
+    unsigned char bytes[4];
+    for (int i=0; i<4; ++i) bytes[i] = (unsigned char)(n >> (8*i));
+    return rev_copy((const char *)bytes, 4);
+}
+REV_API bool rev_read_u32_le(rev_str data, int64_t offset, int64_t *out, int line, int col) {
+    if (offset < 0 || offset > rev_str_len(data)-4) return false;
+    const unsigned char *p = (const unsigned char *)rev_str_ptr(&data)+offset;
+    *out = (int64_t)p[0] | ((int64_t)p[1]<<8) | ((int64_t)p[2]<<16) | ((int64_t)p[3]<<24);
+    return true;
+}
 REV_API rev_str rev_char_from(int64_t code, int line, int col) {
     if (code < 0 || code > 255) rev_panic("byte value out of range 0..255", line, col);
     char c = (char)(unsigned char)code;
@@ -682,6 +694,21 @@ REV_API rev_str rev_upper(rev_str s, int line, int col) {
     return r;
 }
 REV_API rev_str rev_replace(rev_str s, rev_str old, rev_str with, int line, int col) {
+    if (rev_str_len(old) == 1 && rev_str_len(with) == 1) {
+        int64_t n = rev_str_len(s);
+        rev_str copy = {0};
+        if (!n) return copy;
+        if (n <= 23) copy.tag = (uint8_t)(0x80 | n);
+        else {
+            copy.ptr = rev_alloc(n, 1);
+            copy.len = copy.cap = n;
+        }
+        const char *src = rev_str_ptr(&s);
+        char *data = rev_str_mptr(&copy);
+        char before = *rev_str_ptr(&old), after = *rev_str_ptr(&with);
+        for (int64_t i=0; i<n; ++i) data[i] = src[i] == before ? after : src[i];
+        return copy;
+    }
     rev_str r = {0};
     int64_t at = 0, next, sl = rev_str_len(s), ol = rev_str_len(old);
     const char *sp = rev_str_ptr(&s);
@@ -1029,98 +1056,122 @@ REV_API bool rev_http_get(rev_str url, rev_str *out, int line, int col) {
 
 /* ---- atomics & channels ---- */
 
-REV_API int64_t rev_atomic_new(int64_t v, int line, int col) {
-    (void)line; (void)col;
-    int64_t *p = (int64_t *)rev_alloc(1, sizeof(int64_t));
-    *p = v;
-    return (int64_t)(uintptr_t)p;
+/* IDs never encode pointers. A short critical section pins the selected
+ * slot for each operation. Receivers release it before waiting. */
+typedef struct {
+    int64_t id, value;
+    bool channel, closed;
+    rev_str *items;
+    int64_t head, len, cap;
+} rev_slot;
+static rev_slot *rev_slots;
+static int64_t rev_slots_cap, rev_slots_used, rev_serial;
+static int rev_slots_lock;
+
+REV_FN void rev_lock_slots(void) {
+    while (__atomic_exchange_n(&rev_slots_lock, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&rev_slots_lock, __ATOMIC_RELAXED)) {}
+    }
 }
+REV_FN void rev_unlock_slots(void) {
+    __atomic_store_n(&rev_slots_lock, 0, __ATOMIC_RELEASE);
+}
+REV_FN int64_t rev_register_slot(bool channel, int64_t value) {
+    rev_lock_slots();
+    if (rev_slots_used == rev_slots_cap) {
+        if (rev_slots_cap > INT32_MAX) rev_panic_memory();
+        int64_t cap = rev_slots_cap ? rev_slots_cap * 2 : 8;
+        rev_slots = rev_grow(rev_slots, rev_slots_cap, rev_slots_cap, cap, sizeof(rev_slot));
+        memset(rev_slots + rev_slots_cap, 0, (size_t)(cap - rev_slots_cap) * sizeof(rev_slot));
+        rev_slots_cap = cap;
+    }
+    int64_t i = 0;
+    while (rev_slots[i].id) ++i;
+    if (rev_serial == INT32_MAX) rev_panic_memory();
+    int64_t id = (++rev_serial << 32) | i;
+    rev_slots[i] = (rev_slot){.id=id, .channel=channel, .value=value};
+    ++rev_slots_used;
+    rev_unlock_slots();
+    return id;
+}
+REV_FN rev_slot *rev_pin(int64_t id, bool channel, int line, int col) {
+    rev_lock_slots();
+    uint32_t i = (uint32_t)id;
+    if (id <= 0 || i >= rev_slots_cap || rev_slots[i].id != id || rev_slots[i].channel != channel)
+        rev_panic("invalid or expired synchronization handle", line, col);
+    return &rev_slots[i];
+}
+REV_FN void rev_release_slot(int64_t id, bool channel, int line, int col) {
+    rev_slot *s = rev_pin(id, channel, line, col);
+    for (int64_t i = 0; i < s->len; ++i) rev_drop_str(&s->items[(s->head+i)%s->cap]);
+    if (s->cap) rev_free(s->items, s->cap, sizeof(rev_str));
+    s->id = 0;
+    if (!--rev_slots_used) {
+        rev_free(rev_slots, rev_slots_cap, sizeof(rev_slot));
+        rev_slots = NULL;
+        rev_slots_cap = 0;
+    }
+    rev_unlock_slots();
+}
+REV_API int64_t rev_atomic_new(int64_t v, int line, int col) { return rev_register_slot(false, v); }
 REV_API int64_t rev_atomic_load(int64_t h, int line, int col) {
-    (void)line; (void)col;
-    return __atomic_load_n((int64_t *)(uintptr_t)h, __ATOMIC_SEQ_CST);
+    int64_t v = rev_pin(h, false, line, col)->value;
+    rev_unlock_slots();
+    return v;
 }
 REV_API void rev_atomic_store(int64_t h, int64_t v, int line, int col) {
-    (void)line; (void)col;
-    __atomic_store_n((int64_t *)(uintptr_t)h, v, __ATOMIC_SEQ_CST);
+    rev_pin(h, false, line, col)->value = v;
+    rev_unlock_slots();
 }
 REV_API int64_t rev_atomic_add(int64_t h, int64_t d, int line, int col) {
-    (void)line; (void)col;
-    return __atomic_add_fetch((int64_t *)(uintptr_t)h, d, __ATOMIC_SEQ_CST);
+    rev_slot *s = rev_pin(h, false, line, col);
+    int64_t v;
+    if (__builtin_add_overflow(s->value, d, &v)) rev_panic("atomic addition overflow", line, col);
+    s->value = v;
+    rev_unlock_slots();
+    return v;
 }
-REV_API void rev_atomic_free(int64_t h, int line, int col) {
-    (void)line; (void)col;
-    rev_free((void *)(uintptr_t)h, 1, sizeof(int64_t));
-}
-
-typedef struct {
-    int lock;
-    bool closed;
-    rev_str *items;
-    int64_t head, tail, len, cap;
-} rev_chan;
-
-REV_FN void rev_chan_lock(rev_chan *c) {
-    while (__atomic_exchange_n(&c->lock, 1, __ATOMIC_ACQUIRE)) {}
-}
-REV_FN void rev_chan_unlock(rev_chan *c) {
-    __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
-}
-REV_API int64_t rev_chan_new(int line, int col) {
-    (void)line; (void)col;
-    rev_chan *c = (rev_chan *)rev_alloc(1, sizeof(rev_chan));
-    memset(c, 0, sizeof(rev_chan));
-    return (int64_t)(uintptr_t)c;
-}
+REV_API void rev_atomic_free(int64_t h, int line, int col) { rev_release_slot(h, false, line, col); }
+REV_API int64_t rev_chan_new(int line, int col) { return rev_register_slot(true, 0); }
 REV_API void rev_chan_send(int64_t h, rev_str msg, int line, int col) {
-    (void)line; (void)col;
-    rev_chan *c = (rev_chan *)(uintptr_t)h;
     rev_str copy = rev_copy(rev_str_ptr(&msg), rev_str_len(msg));
-    rev_chan_lock(c);
+    rev_slot *c = rev_pin(h, true, line, col);
+    if (c->closed) rev_panic("send to closed channel", line, col);
     if (c->len == c->cap) {
-        int64_t ncap = c->cap ? c->cap * 2 : 16;
-        rev_str *ni = (rev_str *)rev_alloc(ncap, sizeof(rev_str));
-        for (int64_t i = 0; i < c->len; i++) ni[i] = c->items[(c->head + i) % c->cap];
+        if (c->cap > INT64_MAX/2) rev_panic_memory();
+        int64_t cap = c->cap ? c->cap * 2 : 16;
+        rev_str *items = rev_alloc(cap, sizeof(rev_str));
+        for (int64_t i=0; i<c->len; i++) items[i] = c->items[(c->head+i)%c->cap];
         if (c->cap) rev_free(c->items, c->cap, sizeof(rev_str));
-        c->items = ni; c->head = 0; c->tail = c->len; c->cap = ncap;
+        c->items = items;
+        c->head = 0;
+        c->cap = cap;
     }
-    c->items[c->tail] = copy;
-    c->tail = (c->tail + 1) % c->cap;
-    c->len++;
-    rev_chan_unlock(c);
+    c->items[(c->head+c->len)%c->cap] = copy;
+    ++c->len;
+    rev_unlock_slots();
 }
 REV_API bool rev_chan_recv(int64_t h, rev_str *out, int line, int col) {
-    rev_chan *c = (rev_chan *)(uintptr_t)h;
     for (;;) {
-        rev_chan_lock(c);
-        if (c->len > 0) {
+        rev_slot *c = rev_pin(h, true, line, col);
+        if (c->len) {
             *out = c->items[c->head];
-            c->head = (c->head + 1) % c->cap;
-            c->len--;
-            rev_chan_unlock(c);
+            c->head = (c->head+1)%c->cap;
+            --c->len;
+            rev_unlock_slots();
             return true;
         }
-        if (c->closed) {
-            rev_chan_unlock(c);
-            return false;
-        }
-        rev_chan_unlock(c);
+        bool closed = c->closed;
+        rev_unlock_slots();
+        if (closed) return false;
         rev_sleep_ms(1, line, col);
     }
 }
 REV_API void rev_chan_close(int64_t h, int line, int col) {
-    (void)line; (void)col;
-    rev_chan *c = (rev_chan *)(uintptr_t)h;
-    rev_chan_lock(c);
-    c->closed = true;
-    rev_chan_unlock(c);
+    rev_pin(h, true, line, col)->closed = true;
+    rev_unlock_slots();
 }
-REV_API void rev_chan_free(int64_t h, int line, int col) {
-    (void)line; (void)col;
-    rev_chan *c = (rev_chan *)(uintptr_t)h;
-    for (int64_t i = 0; i < c->len; i++) rev_drop_str(&c->items[(c->head + i) % c->cap]);
-    if (c->cap) rev_free(c->items, c->cap, sizeof(rev_str));
-    rev_free(c, 1, sizeof(rev_chan));
-}
+REV_API void rev_chan_free(int64_t h, int line, int col) { rev_release_slot(h, true, line, col); }
 
 /* ---- Native Desktop UI & Audio ---- */
 #ifdef REV_UI
@@ -1133,6 +1184,8 @@ static HBRUSH rev_ui_bg_brush = NULL;
 static HBRUSH rev_ui_ctrl_brush = NULL;
 static HFONT rev_ui_font = NULL;
 
+/* REV_DESKTOP */
+
 static void rev_ui_push_ev(int id) {
     int next = (rev_ui_ev_tail + 1) & 255;
     if (next != rev_ui_ev_head) {
@@ -1143,6 +1196,20 @@ static void rev_ui_push_ev(int id) {
 
 static LRESULT CALLBACK rev_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_DRAWITEM:
+        rev_draw_item((DRAWITEMSTRUCT *)lp);
+        return TRUE;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) rev_ui_resize(hwnd);
+        return 0;
+    case WM_GETMINMAXINFO:
+        if (GetPropW(hwnd,L"RevW")) {
+            MINMAXINFO *m=(MINMAXINFO *)lp;
+            m->ptMinTrackSize.x=640;
+            m->ptMinTrackSize.y=450;
+            return 0;
+        }
+        break;
     case WM_COMMAND: {
         int id = (int)LOWORD(wp);
         int code = (int)HIWORD(wp);
@@ -1160,6 +1227,15 @@ static LRESULT CALLBACK rev_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return (LRESULT)(msg == WM_CTLCOLORSTATIC ? rev_ui_bg_brush : rev_ui_ctrl_brush);
     }
     case WM_DESTROY:
+        for(int i=1;i<rev_ui_count;i++) {
+            if(GetParent(rev_ui_ctrls[i])==hwnd) {
+                if(rev_styles[i].font) DeleteObject(rev_styles[i].font);
+                if(rev_styles[i].bitmap) DeleteObject(rev_styles[i].bitmap);
+                rev_styles[i]=(rev_style){0};
+            }
+        }
+        RemovePropW(hwnd,L"RevW");
+        RemovePropW(hwnd,L"RevH");
         rev_ui_push_ev(-1);
         PostQuitMessage(0);
         return 0;
@@ -1190,21 +1266,26 @@ REV_API int64_t rev_ui_window(rev_str title, int64_t w, int64_t h, int line, int
     wc.hbrBackground = rev_ui_bg_brush;
     RegisterClassW(&wc);
     wchar_t *wt = rev_to_wide(title);
-    HWND hwnd = CreateWindowExW(0, L"REV_WINDOW", wt, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    HWND hwnd = CreateWindowExW(0, L"REV_WINDOW", wt, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, (int)w, (int)h, NULL, NULL, wc.hInstance, NULL);
     rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
-    int id = rev_ui_count < 256 ? rev_ui_count++ : 255;
+    if (rev_ui_count>=256) rev_panic("too many controls",0,0);
+    int id = rev_ui_count++;
+    if (!hwnd) rev_panic("window creation failed",line,col);
     rev_ui_ctrls[id] = hwnd;
     return (int64_t)id;
 }
 
 static int64_t rev_ui_add_ctrl(int64_t parent, const wchar_t *cls, rev_str text, DWORD style, int64_t x, int64_t y, int64_t w, int64_t h) {
-    int id = rev_ui_count < 256 ? rev_ui_count++ : 255;
+    if (rev_ui_count>=256) rev_panic("too many controls",0,0);
+    int id = rev_ui_count++;
     wchar_t *wt = rev_to_wide(text);
     HWND c = CreateWindowExW(0, cls, wt, WS_CHILD | WS_VISIBLE | style,
-        (int)x, (int)y, (int)w, (int)h, rev_ui_ctrls[parent], (HMENU)(uintptr_t)id, GetModuleHandleW(NULL), NULL);
+        (int)x, (int)y, (int)w, (int)h, rev_ui_handle(parent,0,0), (HMENU)(uintptr_t)id, GetModuleHandleW(NULL), NULL);
     rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
     SendMessageW(c, WM_SETFONT, (WPARAM)rev_ui_font, TRUE);
+    if (!c) rev_panic("control creation failed",0,0);
+    rev_styles[id].bounds=(RECT){(LONG)x,(LONG)y,(LONG)w,(LONG)h};
     rev_ui_ctrls[id] = c;
     return (int64_t)id;
 }
@@ -1227,27 +1308,28 @@ REV_API int64_t rev_ui_list(int64_t p, int64_t x, int64_t y, int64_t w, int64_t 
 }
 REV_API void rev_ui_list_clear(int64_t id, int line, int col) {
     (void)line; (void)col;
-    SendMessageW(rev_ui_ctrls[id], LB_RESETCONTENT, 0, 0);
+    SendMessageW(rev_ui_handle(id,line,col), LB_RESETCONTENT, 0, 0);
 }
 REV_API void rev_ui_list_add(int64_t id, rev_str item, int line, int col) {
     (void)line; (void)col;
     wchar_t *wt = rev_to_wide(item);
-    SendMessageW(rev_ui_ctrls[id], LB_ADDSTRING, 0, (LPARAM)wt);
+    SendMessageW(rev_ui_handle(id,line,col), LB_ADDSTRING, 0, (LPARAM)wt);
     rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
 }
 REV_API int64_t rev_ui_list_sel(int64_t id, int line, int col) {
     (void)line; (void)col;
-    return (int64_t)(int)SendMessageW(rev_ui_ctrls[id], LB_GETCURSEL, 0, 0);
+    return (int64_t)(int)SendMessageW(rev_ui_handle(id,line,col), LB_GETCURSEL, 0, 0);
 }
 REV_API void rev_ui_set_text(int64_t id, rev_str text, int line, int col) {
     (void)line; (void)col;
     wchar_t *wt = rev_to_wide(text);
-    SetWindowTextW(rev_ui_ctrls[id], wt);
+    SetWindowTextW(rev_ui_handle(id,line,col), wt);
+    InvalidateRect(rev_ui_ctrls[id],NULL,FALSE);
     rev_free(wt, (int64_t)wcslen(wt) + 1, sizeof(wchar_t));
 }
 REV_API rev_str rev_ui_get_text(int64_t id, int line, int col) {
     (void)line; (void)col;
-    HWND c = rev_ui_ctrls[id];
+    HWND c = rev_ui_handle(id,line,col);
     int len = GetWindowTextLengthW(c);
     if (len <= 0) return (rev_str){0};
     wchar_t *w = (wchar_t *)rev_alloc((int64_t)len + 1, sizeof(wchar_t));
@@ -1265,10 +1347,13 @@ REV_API int64_t rev_ui_poll(int line, int col) {
     if (rev_ui_ev_head == rev_ui_ev_tail) {
         MSG msg;
         if (GetMessageW(&msg, NULL, 0, 0) <= 0) return -1;
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        if(!msg.hwnd || !IsDialogMessageW(GetAncestor(msg.hwnd,GA_ROOT),&msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return -1;
+            if(msg.hwnd && IsDialogMessageW(GetAncestor(msg.hwnd,GA_ROOT),&msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

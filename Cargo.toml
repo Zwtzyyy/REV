@@ -2,6 +2,9 @@
 name = "rev"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+authors = ["Zwtzy"]
+publish = false
 description = "Compiler for the Rev programming language"
 
 [profile.release]

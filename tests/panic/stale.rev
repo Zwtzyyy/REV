@@ -1,0 +1,7 @@
+fn main() {
+    let a = atomic_new(12)
+    atomic_free(a)
+    let b = atomic_new(99)
+    print(atomic_load(a)) # panic: invalid or expired synchronization handle
+    atomic_free(b)
+}

@@ -1,0 +1,19 @@
+fn main() {
+    let packet = "r" + pack_u32_le(4294967295) + pack_u32_le(513)
+    print(read_u32_le(packet, 1).get_or(-1), read_u32_le(packet, 5).get_or(-1))
+    print(read_u32_le(packet, 6).get_or(-1), read_u32_le(packet, -1).get_or(-1))
+    print(byte_at(packet, 5), byte_at(packet, 6))
+    print(replace("one/two/three", "/", "."))
+    assert(replace("", "a", "x") == "")
+    assert(replace("aaaaaaaaaaaaaaaaaaaaaaaa", "a", "x") == "xxxxxxxxxxxxxxxxxxxxxxxx")
+    assert(replace("abc", "b", "123") == "a123c")
+    let q = chan_new()
+    for i in 0..50 { chan_send(q, "message {i}") }
+    chan_close(q)
+    for i in 0..50 { assert(chan_recv(q).get_or("") == "message {i}") }
+    chan_free(q)
+}
+# expect: 4294967295 513
+# expect: -1 -1
+# expect: 1 2
+# expect: one.two.three

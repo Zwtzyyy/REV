@@ -1,0 +1,10 @@
+fn main() {
+    var text = "path/to/item/"
+    for i in 0..18 { text += text }
+    var sum = 0
+    for i in 0..24 {
+        let changed = replace(text, "/", ".")
+        sum += byte_at(changed, i) + len(changed)
+    }
+    print(sum)
+}

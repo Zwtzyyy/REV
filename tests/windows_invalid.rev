@@ -1,0 +1,4 @@
+fn main() {
+    let bad = pack_u32_le(10000) + pack_u32_le(10000)
+    print(len(image_transform(bad, 1, false)))
+}

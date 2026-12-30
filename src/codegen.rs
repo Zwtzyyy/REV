@@ -46,6 +46,8 @@ struct Gen<'a> {
     unsafe_depth: usize,
     uses_net: bool,
     uses_ui: bool,
+    uses_compute: bool,
+    uses_images: bool,
     spawn_wrappers: String,
 }
 
@@ -70,7 +72,7 @@ enum Prepared {
     Index(Box<Prepared>, String, Span, Span, Option<usize>),
 }
 
-pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
+pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -> String {
     let mut g = Gen {
         p,
         src,
@@ -89,6 +91,8 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         unsafe_depth: 0,
         uses_net: false,
         uses_ui: false,
+        uses_compute: false,
+        uses_images: false,
         spawn_wrappers: String::new(),
     };
     for (idx, f) in p.funcs.iter().enumerate() {
@@ -106,6 +110,12 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
         }
     }
     let main = &p.funcs[p.main];
+    if target != "host" {
+        let core = include_str!("../runtime/freestanding.h");
+        let firmware = if target == "uefi" { include_str!("../runtime/uefi.h") } else { "" };
+        return format!("{core}\n{firmware}\n{}{heads}\n{bodies}\nvoid rev_entry(void) {{ {}(); }}\n",
+                       g.out, fn_name(main));
+    }
     let start = match main.ret {
         Ty::Nothing => format!("{}();", fn_name(main)),
         _ => format!("{} r = {}();\n    if (r.tag == 2) return rev_failed(r.u.v2.f0);", g.ty_name(&main.ret), fn_name(main)),
@@ -117,8 +127,25 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof) -> String {
     if g.uses_ui {
         defs.push_str("#define REV_UI\n");
     }
+    let runtime = if g.uses_ui {
+        std::borrow::Cow::Owned(RUNTIME.replace("/* REV_DESKTOP */", include_str!("../runtime/desktop.h")))
+    } else {
+        std::borrow::Cow::Borrowed(RUNTIME)
+    };
+    let images = if g.uses_images {
+        defs.push_str("#define REV_IMAGES\n#define COBJMACROS\n");
+        include_str!("../runtime/imaging.h")
+    } else {
+        ""
+    };
+    let compute = if g.uses_compute {
+        defs.push_str("#define REV_COMPUTE\n");
+        include_str!("../runtime/compute.h")
+    } else {
+        ""
+    };
     format!(
-        "{defs}{RUNTIME}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
+        "{defs}{runtime}\n{images}\n{compute}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
          int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {}\n    return rev_finish();\n}}\n",
         c_string(&src.name),
         g.out,
@@ -1150,6 +1177,13 @@ impl<'a> Gen<'a> {
             Op::Native(n) => {
                 if n.name.starts_with("tcp_") || n.name.starts_with("http_") {
                     self.uses_net = true;
+                }
+                if n.name.starts_with("image_") || matches!(n.name, "ui_image_path" | "ui_photo") {
+                    self.uses_images = true;
+                    self.uses_ui = true;
+                }
+                if matches!(n.name, "gpu_device" | "render_julia") {
+                    self.uses_compute = true;
                 }
                 if n.name.starts_with("ui_") || n.name.starts_with("audio_") {
                     self.uses_ui = true;

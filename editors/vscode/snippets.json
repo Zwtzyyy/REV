@@ -1,0 +1,27 @@
+{
+  "Main": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:description}\" {",
+      "\tassert(${2:true})",
+      "}"
+    ]
+  },
+  "Result": {
+    "prefix": "resultfn",
+    "body": [
+      "fn ${1:main}() -> Result {",
+      "\t$0",
+      "\treturn ok()",
+      "}"
+    ]
+  }
+}

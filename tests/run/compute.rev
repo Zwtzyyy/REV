@@ -1,0 +1,11 @@
+fn main() -> Result {
+    let a = render_julia(31, 17, -3060, 460, 0, false)?
+    let b = render_julia(31, 17, -3060, 460, 1, false)?
+    print(len(a), a != b)
+    print(len(render_julia(1, 1, 0, 0, 0, false)?))
+    print(len(render_julia(0, 1, 0, 0, 0, false).get_or("")))
+    return ok()
+}
+# expect: 2108 true
+# expect: 4
+# expect: 0

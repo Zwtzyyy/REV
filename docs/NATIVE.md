@@ -1,0 +1,49 @@
+# Native application development
+
+## Windows desktop
+
+Build the interactive example with `rev build --windowed examples/studio.rev -o Studio.exe`.
+The window uses Win32 controls and GDI. No browser, web server, JavaScript,
+or external image assets are needed. Omit --windowed while developing to
+see diagnostics. The older Fell example still uses Edge.
+
+- Create a window with `ui_window(title, width, height)`. Add controls with
+  `ui_label` and `ui_button` using (window, text, x, y, width, height).
+- Use `ui_style(id, foreground, background, font_pixels, weight)` for a
+  label or button. Colors use 0xRRGGBB. Use 6–256 pixels and weights 1–1000.
+- Call `ui_layout(window, design_width, design_height)` after creating
+  controls. Resizing scales their rectangles and styled fonts proportionally
+  to the corresponding client dimensions. This is a fixed design canvas,
+  with images fitted to their rectangles using the original aspect ratio.
+- `ui_pixels(label, bytes, width, height)` copies a top-down BGRX image.
+  Each pixel has blue, green, red and one unused byte. Maximum 4096 per side.
+- `ui_poll()` waits for a message. Handle a positive control ID, ignore
+  zero and stop on -1. Keep all UI operations on the window thread.
+  The runtime shares one queue and supports 255 IDs per process.
+  Only one top-level window per app is recommended.
+
+## Compute
+
+`gpu_device()` initializes OpenCL on demand and returns the selected GPU
+name, or an empty string. `render_julia(w, h, a, b, palette, gpu)` returns
+a Result[str] containing BGRX bytes. Width and height must be 1–4096.
+The constant is (a + bi) / 4096 with each integer between -8192 and 8192.
+Choose 0 for coral, 1 for mint or 2 for iris. Passing false chooses CPU.
+Passing true requests OpenCL and returns an error on failure. The app can
+choose to retry on CPU. The current backend provides this one fixed-point
+kernel. Arbitrary user-defined GPU kernels are future work.
+
+## Binary data and synchronization
+
+`pack_u32_le(n)` returns four little-endian bytes and panics outside
+0 through 4294967295. `read_u32_le(bytes, offset)` returns Option[int],
+including none for negative or truncated reads. Treat these strings as
+binary buffers. Text operations may require UTF-8.
+
+Atomic and channel IDs are opaque and share a synchronized slot table.
+Release each once, after joining workers. Invalid, stale and wrong-kind IDs
+panic. Atomic addition checks signed overflow. Sending to a closed channel
+panics. A closed channel drains queued messages before yielding none.
+The table lock serializes independent operations and receivers still poll
+when empty. This implementation favors lifetime checks over lock-free access.
+See [OS components](SYSTEMS.md) and [creative applications](DARKROOM.md) for the new targets and APIs.

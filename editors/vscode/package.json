@@ -1,0 +1,42 @@
+{
+  "name": "rev-language",
+  "displayName": "REV Language",
+  "version": "0.1.0",
+  "publisher": "Zwtzy",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "rev",
+        "aliases": [
+          "REV",
+          "rev"
+        ],
+        "extensions": [
+          ".rev"
+        ],
+        "configuration": "./language.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rev",
+        "scopeName": "source.rev",
+        "path": "./rev.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rev",
+        "path": "./snippets.json"
+      }
+    ]
+  }
+}

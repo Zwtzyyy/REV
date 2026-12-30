@@ -1,0 +1,26 @@
+fn main() -> Result {
+    let source = pack_u32_le(2) + pack_u32_le(1) + pack_u32_le(2147549699) + pack_u32_le(4294967295)
+    let graded = image_grade(source, 0, 0, 0, 0)
+    assert(source == graded)
+    let grey = image_grade(source, 0, 0, -100, 0)
+    assert(byte_at(grey, 8) == byte_at(grey, 9))
+    assert(byte_at(grey, 9) == byte_at(grey, 10))
+    assert(byte_at(grey, 11) == 128)
+    let rotated = image_transform(source, 1, false)
+    assert(read_u32_le(rotated, 0).get_or(0) == 1)
+    assert(read_u32_le(rotated, 4).get_or(0) == 2)
+    assert(image_transform(rotated, -1, false) == source)
+    let mirrored = image_transform(source, 0, true)
+    assert(read_u32_le(mirrored, 8).get_or(0) == 4294967295)
+    assert(image_transform(mirrored, 0, true) == source)
+    assert(len(image_thumbnail(source, 1)) == 12)
+    image_save_png("raster.png", graded)?
+    let loaded = image_open("raster.png")?
+    assert(source == loaded)
+    image_save_png("raster.png", rotated)?
+    assert(image_open("raster.png")? == rotated)
+    write_file("invalid.png", "broken")?
+    assert(len(image_open("invalid.png").get_or("")) == 0)
+    print("Image checks passed")
+    return ok()
+}

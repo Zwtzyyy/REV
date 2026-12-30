@@ -1,0 +1,17 @@
+fn main() -> Result {
+    let device = gpu_device()
+    let start = time_ns()
+    let cpu = render_julia(1600, 1000, -3060, 460, 0, false)?
+    let middle = time_ns()
+    print("CPU time (us)", (middle - start) / 1000)
+    if len(device) > 0 {
+        let gpu = render_julia(1600, 1000, -3060, 460, 0, true)?
+        let end = time_ns()
+        assert(cpu == gpu)
+        print(device, "time (us)", (end - middle) / 1000)
+        print("Identical bytes", len(gpu))
+    } else {
+        print("Using CPU only")
+    }
+    return ok()
+}

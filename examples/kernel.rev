@@ -1,0 +1,42 @@
+# Bookkeeping for a pool of up to 256 pages supplied by the host.
+# Indices are relative to the pool. No physical memory is touched.
+extern fn platform_page_count() -> int
+
+fn take_page(mut used: [bool: 256], limit: int) -> int {
+    assert(limit >= 0 and limit <= 256)
+    for i in 0..limit {
+        if not used[i] {
+            used[i] = true
+            return i
+        }
+    }
+    return -1
+}
+
+fn release_page(mut used: [bool: 256], index: int) {
+    assert(index >= 0 and index < 256)
+    assert(used[index])
+    used[index] = false
+}
+
+fn main() {
+    let count = platform_page_count()
+    assert(count >= 0)
+    print("Available pages", count)
+    print("Memory (KiB)", count * 4)
+    var limit = count
+    if limit > 256 { limit = 256 }
+    var used: [bool: 256] = [false: 256]
+    for i in 0..limit {
+        let page = take_page(mut used, limit)
+        assert(page == i)
+    }
+    let full = take_page(mut used, limit)
+    assert(full == -1)
+    if limit > 0 {
+        release_page(mut used, limit / 2)
+        let reused = take_page(mut used, limit)
+        assert(reused == limit / 2)
+    }
+    print("Page pool self-test passed", limit)
+}

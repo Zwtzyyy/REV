@@ -16,7 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const USAGE: &str = "\
-Rev compiler 0.1
+REV compiler by Zwtzy
+
+  rev new <directory>           create a starter with a runnable test
+  rev doctor                    check host and C toolchain
+  rev --version                 print compiler version
 
   rev run <file.rev> [args...]  build and run; args go to the program
   rev build <file.rev> [-o out] build a native program
@@ -27,6 +31,9 @@ Rev compiler 0.1
 Options for run and build (for run, put them before the file):
   --debug     faster build, slower program, debug symbols
   --checked   testing aid: trap undefined behaviour, report leaks
+  --freestanding  emit a kernel-linkable object with no hosted runtime
+  --uefi      build an x86-64 EFI application with MinGW-w64
+  --windowed  Windows GUI application without an extra console
   --native    tune for this CPU (-march=native -flto)
   -l <lib>    link a C library (can be given more than once)
 
@@ -46,16 +53,61 @@ fn fail(msg: impl std::fmt::Display) -> i32 {
 fn real_main() -> i32 {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
+    match command.as_str() {
+        "--version" | "-V" => {
+            println!("REV {} by Zwtzy", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        "new" => {
+            let Some(dir) = args.next() else { return fail("expected a new directory name") };
+            if args.next().is_some() { return fail("give one directory name"); }
+            if let Err(e) = std::fs::create_dir(&dir) {
+                return fail(format!("cannot create {dir}: {e}"));
+            }
+            let file = Path::new(&dir).join("main.rev");
+            let starter = "fn double(x: int) -> int {\n    return x * 2\n}\n\ntest \"double\" {\n    assert(double(21) == 42)\n}\n\nfn main() {\n    print(\"Hello from REV\", double(21))\n}\n";
+            if let Err(e) = std::fs::write(&file, starter) {
+                return fail(format!("cannot write {}: {e}", file.display()));
+            }
+            println!("rev run \"{}\"\nrev test \"{}\"", file.display(), file.display());
+            return 0;
+        }
+        "doctor" => {
+            println!("REV {} by Zwtzy | {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+            let dir = std::env::temp_dir().join(format!("rev-doctor-{}", std::process::id()));
+            if let Err(e) = std::fs::create_dir(&dir) { return fail(e); }
+            let exe = dir.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+            let result = compile_c("int main(void){return 0;}", &dir, &exe, false, false, false, false, &[])
+                .and_then(|_| Command::new(&exe).status().map_err(|e| e.to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+            return match result {
+                Ok(s) if s.success() => { println!("C compiler, linker and execution OK"); 0 }
+                Ok(s) => fail(format!("probe exited with {s}")),
+                Err(e) => fail(e),
+            };
+        }
+        _ => {}
+    }
     if !matches!(command.as_str(), "run" | "build" | "test" | "check" | "emit-c") {
         println!("{USAGE}");
         return if matches!(command.as_str(), "" | "help" | "--help" | "-h") { 0 } else { 2 };
     }
     let (mut file, mut out, mut debug, mut checked, mut native) = (None, None, false, false, false);
+    let mut target = "host";
+    let mut windowed = false;
     let mut libs = vec![];
     let mut passed = vec![];
     while let Some(a) = args.next() {
         match a.as_str() {
             _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
+            "--freestanding" | "--uefi" => {
+                if target != "host" || !matches!(command.as_str(), "build" | "emit-c") {
+                    return fail("choose one OS target with build or emit-c");
+                }
+                target = if a == "--uefi" { "uefi" } else { "freestanding" };
+            }
+            "--windowed" if cfg!(windows) && command == "build" => windowed = true,
+            "--windowed" => return fail("--windowed requires rev build on Windows"),
             "--debug" => debug = true,
             "--checked" => checked = true,
             "--native" => native = true,
@@ -93,8 +145,23 @@ fn real_main() -> i32 {
     if command == "check" {
         return 0;
     }
+    if target != "host" {
+        if checked || native || windowed || !libs.is_empty() {
+            return fail("OS builds do not accept hosted flags, native tuning or libraries");
+        }
+        if prog.funcs[prog.main].ret != hir::Ty::Nothing {
+            return fail("OS targets require fn main() with no result");
+        }
+        for f in &prog.funcs {
+            for ty in f.locals.iter().map(|l| &l.ty).chain(std::iter::once(&f.ret)) {
+                if !matches!(ty, hir::Ty::Int(_) | hir::Ty::Bool | hir::Ty::Nothing | hir::Ty::Array(..) | hir::Ty::Struct(_)) {
+                    return fail(format!("OS target requires integer, boolean or fixed storage in {}", f.name));
+                }
+            }
+        }
+    }
     let proof = prove::prove(&prog);
-    let c = codegen::generate(&prog, &src, &proof);
+    let c = codegen::generate(&prog, &src, &proof, target);
     if command == "emit-c" {
         print!("{c}");
         return 0;
@@ -106,9 +173,14 @@ fn real_main() -> i32 {
     let exe = if command == "run" || command == "test" {
         temp.join(format!("program{}", std::env::consts::EXE_SUFFIX))
     } else {
-        out.unwrap_or_else(|| Path::new(&file).with_extension(std::env::consts::EXE_EXTENSION))
+        out.unwrap_or_else(|| Path::new(&file).with_extension(match target { "uefi" => "efi", "freestanding" => "o", _ => std::env::consts::EXE_EXTENSION }))
     };
-    let code = match compile_c(&c, &temp, &exe, debug, checked, native, &libs) {
+    let built = if target == "host" {
+        compile_c(&c, &temp, &exe, debug, checked, native, windowed, &libs)
+    } else {
+        compile_system(&c, &temp, &exe, target, debug)
+    };
+    let code = match built {
         Err(e) => fail(e),
         Ok(()) if command == "build" => 0,
         Ok(()) => match Command::new(&exe).args(&passed).status() {
@@ -232,7 +304,7 @@ fn parse_file(
     Ok(tree)
 }
 
-fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, libs: &[String]) -> Result<(), String> {
+fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, windowed: bool, libs: &[String]) -> Result<(), String> {
     let c_file = temp.join("program.c");
     std::fs::write(&c_file, code).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
     let choices = match std::env::var("REV_CC") {
@@ -258,8 +330,12 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         }
         if cfg!(windows) {
             cmd.arg("-static");
+            if windowed { cmd.arg("-mwindows"); }
             if code.contains("#define REV_NET\n") {
                 cmd.arg("-lws2_32");
+            }
+            if code.contains("#define REV_IMAGES\n") {
+                cmd.args(["-lwindowscodecs", "-lole32", "-lcomdlg32", "-luuid"]);
             }
             if code.contains("#define REV_UI\n") {
                 cmd.args(["-luser32", "-lgdi32", "-lwinmm"]);
@@ -281,4 +357,28 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         }
     }
     Err(format!("no C compiler found (tried {}). Install GCC or Clang, or set REV_CC", choices.join(", ")))
+}
+
+fn compile_system(code: &str, temp: &Path, exe: &Path, target: &str, debug: bool) -> Result<(), String> {
+    let source = temp.join("system.c");
+    std::fs::write(&source, code).map_err(|e| e.to_string())?;
+    let mut cc = Command::new(std::env::var("REV_CC").unwrap_or_else(|_| "gcc".into()));
+    cc.arg(&source).arg("-o").arg(exe).args([
+        "-std=gnu11", "-ffreestanding", "-fno-builtin", "-nostdlib", "-fno-stack-protector",
+        "-fno-asynchronous-unwind-tables", "-mno-red-zone", "-Werror=implicit-function-declaration",
+        "-Werror=incompatible-pointer-types", "-fno-ident",
+    ]);
+    if debug { cc.args(["-Og", "-g"]); } else { cc.arg("-O2"); }
+    if target == "uefi" {
+        cc.args(["-Wl,--subsystem,10", "-Wl,--entry,efi_main", "-Wl,--enable-reloc-section",
+                 "-Wl,--image-base,0x100000", "-Wl,--disable-auto-import"]);
+        if !debug { cc.arg("-s"); }
+    } else {
+        cc.args(["-c", "-mgeneral-regs-only"]);
+    }
+    let output = cc.output().map_err(|e| format!("cannot start OS toolchain: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("{target} build failed. Hosted APIs are unavailable.\n{}", String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
 }

@@ -1,0 +1,45 @@
+{
+  "scopeName": "source.rev",
+  "name": "REV",
+  "patterns": [
+    {
+      "name": "comment.line.number-sign.rev",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double.rev",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.rev",
+          "match": "\\\\.|\\{\\{|\\}\\}"
+        },
+        {
+          "name": "variable.other.rev",
+          "match": "\\{[^{}\"\\n]*\\}"
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.rev",
+      "match": "\\b(and|break|continue|else|enum|extern|fn|for|if|import|in|let|match|mut|not|or|own|return|spawn|struct|test|unsafe|var|while)\\b"
+    },
+    {
+      "name": "constant.language.rev",
+      "match": "\\b(true|false|none)\\b"
+    },
+    {
+      "name": "storage.type.rev",
+      "match": "\\b(bool|str|int|float|[iu](8|16|32|64)|f32|f64|Option|Result|Map)\\b"
+    },
+    {
+      "name": "constant.numeric.rev",
+      "match": "\\b(0x[0-9A-Fa-f_]+|[0-9_]+(?:\\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?)\\b"
+    },
+    {
+      "name": "entity.name.function.rev",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    }
+  ]
+}

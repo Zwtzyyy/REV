@@ -1,0 +1,19 @@
+namespace replace
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "path/to/item/"
+    let j = 0u64
+    while j < 18 {
+        let copy = text.clone()
+        text.push(copy)
+        j += 1
+    }
+    let sum = 0u64
+    let i = 0u64
+    while i < 24 {
+        let changed = text.replace("/", ".")
+        sum += changed.byte(i).to_u64() + changed.len()
+        i += 1
+    }
+    std.sys.Stdio.write_out("$sum\n")?
+}

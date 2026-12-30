@@ -1,9 +1,7 @@
 # The Rev language specification
 
-Version 0.2 (draft). "Rev" is a working name.
-
-Sections 1 to 9 describe what the compiler implements today. Section 10 is
-design direction only; **nothing in section 10 works yet**.
+Draft. This document covers the core language. See [native development](NATIVE.md)
+for desktop, compute, byte packing and synchronization. The compiler is experimental.
 
 ## 1. Principles
 
@@ -234,26 +232,24 @@ UTF-8 on every system.
 and `tcp_close` as with `tcp_listen`, which binds all IPv4 interfaces.
 Other processes on the same machine can still connect.
 
-## 9. Known gaps in 0.2
+## 9. Known gaps
 
 - Unbounded recursion ends in an operating-system stack overflow. The guard page
   stops it, but there is no Rev error message.
-- One file per program. No user-defined generics, maps or closures.
+- Relative imports merge definitions. Namespaced visibility and closures remain incomplete.
 - `Result` errors are plain text only.
-- Programs need an operating system with a C library.
+- Hosted programs require a C library. [OS targets](SYSTEMS.md) use a reduced subset.
 
 ## 10. Design direction (not implemented)
 
 - **Own error types**: `Result[T, E]`.
-- **Generics and traits**, compiled to specialised code per type.
-- **Modules** and visibility.
-- **Fixed arrays** `[T; N]` and slices as borrow-only parameters.
+- **Traits** extending the current generic functions and structs.
+- **Namespaced modules** and visibility.
+- **Slices** as borrow-only parameters alongside fixed arrays `[T: N]`.
 - **Shared data**: `Box[T]`, and `Shared[T]` with visible reference counting.
-- **Low-level control**: `unsafe` blocks, raw pointers, volatile access,
-  `extern` functions, struct layout control, inline assembly.
-- **Freestanding mode** for drivers and kernels: no C library; the program
-  supplies the panic handler and, if it allocates, the allocator.
-- **Concurrency**: values move into tasks; no unsynchronised sharing.
+- **Low-level control** beyond current unsafe blocks and extern calls, including volatile access and struct layout control.
+- **Kernel integration** with explicit allocator interfaces and driver support.
+- **Concurrency** with typed synchronization handles and structured cancellation.
 
 Open questions: how much borrow-only parameters restrict real iterator and
 parser code; whether a stack-depth check is worth its cost.

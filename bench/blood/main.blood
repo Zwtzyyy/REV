@@ -1,0 +1,21 @@
+namespace collatz
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let best = 0i64
+    let start = 0i64
+    let i = 1i64
+    while i < 3000000 {
+        let n = i
+        let steps = 0i64
+        while n != 1 {
+            n = if n % 2 == 0 { n / 2 } else { n * 3 + 1 }
+            steps += 1
+        }
+        if steps > best {
+            best = steps
+            start = i
+        }
+        i += 1
+    }
+    std.sys.Stdio.write_out("$start $best\n")?
+}

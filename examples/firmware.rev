@@ -1,0 +1,24 @@
+# UEFI application. Uses firmware console and boot services, no OS.
+extern fn fw_key() -> int
+extern fn fw_free_mib() -> int
+
+fn main() {
+    print("REV    /    Firmware monitor")
+    print("Language by Zwtzy")
+    print("[M] Free memory    [T] Run self-test    [Q] Return to firmware")
+    while true {
+        let k = fw_key()
+        if k == 81 or k == 113 or k < 0 { break }
+        if k == 77 or k == 109 {
+            let free = fw_free_mib()
+            if free < 0 { print("Memory map unavailable") }
+            else { print("Conventional memory (MiB)", free) }
+        }
+        if k == 84 or k == 116 {
+            var sum = 0
+            for i in 1..=100 { sum += i }
+            assert(sum == 5050)
+            print("Self-test passed", sum)
+        }
+    }
+}
