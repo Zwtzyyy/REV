@@ -30,10 +30,18 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("write_file", vec![Ty::Str, Ty::Str], result(Ty::Nothing)),
         f("file_exists", vec![Ty::Str], Ty::Bool),
         f("clock", vec![], float()),
+        f("time_ns", vec![], int()),
         f("random", vec![int(), int()], int()),
         f("env", vec![Ty::Str], option(Ty::Str)),
         f("sleep_ms", vec![int()], Ty::Nothing),
         f("exit_code", vec![int()], Ty::Nothing),
+        f("file_append", vec![Ty::Str, Ty::Str], result(Ty::Nothing)),
+        f("file_delete", vec![Ty::Str], result(Ty::Nothing)),
+        // Text & bytes
+        f("byte_at", vec![Ty::Str, int()], int()),
+        f("char_from", vec![int()], Ty::Str),
+        f("parse_hex", vec![Ty::Str], option(int())),
+        f("to_hex", vec![int()], Ty::Str),
         // Networking
         f("tcp_listen", vec![int()], result(int())),
         f("tcp_accept", vec![int()], result(int())),

@@ -97,6 +97,7 @@ impl Interval {
 pub struct FuncProof {
     pub no_overflow: HashSet<Span>,
     pub no_div_check: HashSet<Span>,
+    pub non_neg_div: HashSet<Span>,
     pub no_shift_check: HashSet<Span>,
     pub no_bounds_check: HashSet<Span>,
     /// Inclusive `ForRange` loops whose `hi` is strictly below `it.highest()`,
@@ -491,6 +492,7 @@ impl<'a> Prover<'a> {
             Stmt::While { cond, body } => {
                 let mods = collect_mods(body, state, self.f);
                 let pre = state.clone();
+                let mut cand_lo: Vec<(LocalId, i128, Ty)> = vec![];
                 // Widen modified locals for the loop invariant state.
                 for &id in &mods.all_mutated {
                     let ty = self.f.locals[id].ty.clone();
@@ -510,7 +512,30 @@ impl<'a> Prover<'a> {
                         }
                         let _ = step;
                     } else {
+                        let lo = pre.intervals[id].lo;
                         state.invalidate_local(id, &ty);
+                        if let Ty::Int(it) = ty {
+                            if !pre.intervals[id].is_empty() && lo >= 0 {
+                                cand_lo.push((id, lo, ty));
+                                state.intervals[id] = Interval::new(lo, it.highest());
+                            }
+                        }
+                    }
+                }
+                if !cand_lo.is_empty() {
+                    let mut probe = Prover { f: self.f, proof: FuncProof::default() };
+                    let mut probe_s = state.clone();
+                    probe.refine_cond(cond, true, &mut probe_s);
+                    let live = probe.stmts(body, &mut probe_s);
+                    let mut changed = false;
+                    for (id, lo, ty) in cand_lo {
+                        if live && (probe_s.intervals[id].is_empty() || probe_s.intervals[id].lo < lo) {
+                            state.invalidate_local(id, &ty);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let _ = ();
                     }
                 }
                 self.expr(cond, state);
@@ -818,6 +843,9 @@ impl<'a> Prover<'a> {
                 if non_zero {
                     if !it.signed || b.lo > -1 || b.hi < -1 || (!a.is_empty() && a.lo > it.lowest()) {
                         self.proof.no_div_check.insert(span);
+                    }
+                    if !a.is_empty() && a.lo >= 0 && b.lo > 0 {
+                        self.proof.non_neg_div.insert(span);
                     }
                 }
             }

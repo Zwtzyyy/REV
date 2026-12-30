@@ -524,7 +524,7 @@ impl<'a> Gen<'a> {
             params.push(format!("{}{}{} {}", how.0, self.ty(&l.ty), how.1, self.local(id)).trim().to_string());
         }
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
-        format!("static {} {}({params})", self.ty(&f.ret), fn_name(f))
+        format!("REV_FN {} {}({params})", self.ty(&f.ret), fn_name(f))
     }
 
     fn extern_signature(&mut self, f: &'a Func) -> String {
@@ -1383,6 +1383,10 @@ impl<'a> Gen<'a> {
                 BinOp::SubWrap => return self.save(lt, &wrap("-")),
                 BinOp::MulWrap => return self.save(lt, &wrap("*")),
                 BinOp::Div | BinOp::Rem => {
+                    if self.fp.non_neg_div.contains(&span) {
+                        let sym = if op == BinOp::Div { "/" } else { "%" };
+                        return self.save(lt, &format!("({t})((uint64_t){a} {sym} (uint64_t){b})"));
+                    }
                     if !no_div {
                         self.panic_if(&format!("{b} == 0"), "division by zero", span);
                     }

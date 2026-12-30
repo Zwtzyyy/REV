@@ -1,0 +1,21 @@
+fn main() -> Result {
+    let t0 = time_ns()
+    let s = "ABC"
+    print(byte_at(s, 0), byte_at(s, 2), char_from(66))
+    print(parse_hex("0xff").get_or(0), to_hex(255))
+    let t1 = time_ns()
+    print(t1 >= t0)
+
+    let p = "rev_tmp_append_test.txt"
+    write_file(p, "one\n")?
+    file_append(p, "two\n")?
+    let content = read_file(p)?
+    file_delete(p)?
+    print(content.trim())
+    return ok()
+}
+# expect: 65 67 B
+# expect: 255 ff
+# expect: true
+# expect: one
+# expect: two

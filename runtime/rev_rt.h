@@ -416,6 +416,65 @@ REV_API double rev_clock(int line, int col) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
+REV_API int64_t rev_time_ns(int line, int col) {
+    (void)line; (void)col;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000LL + (int64_t)t.tv_nsec;
+}
+REV_API bool rev_file_append(rev_str path, rev_str text, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    int64_t plen = rev_str_len(path);
+    const char *pptr = rev_str_ptr(&path);
+    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) return rev_file_error(out, "cannot open ", path, "invalid path");
+    char *name = (char *)malloc((size_t)plen + 1);
+    if (!name) rev_panic_memory();
+    memcpy(name, pptr, (size_t)plen); name[plen] = 0;
+    FILE *f = fopen(name, "ab");
+    int why = errno;
+    free(name);
+    if (!f) return rev_file_error(out, "cannot open ", path, strerror(why));
+    int64_t tlen = rev_str_len(text);
+    bool ok = tlen == 0 || fwrite(rev_str_ptr(&text), 1, (size_t)tlen, f) == (size_t)tlen;
+    why = errno;
+    if (fclose(f) != 0 && ok) { ok = false; why = errno; }
+    return ok || rev_file_error(out, "cannot write ", path, strerror(why));
+}
+REV_API bool rev_file_delete(rev_str path, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    int64_t plen = rev_str_len(path);
+    const char *pptr = rev_str_ptr(&path);
+    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) return rev_file_error(out, "cannot delete ", path, "invalid path");
+    char *name = (char *)malloc((size_t)plen + 1);
+    if (!name) rev_panic_memory();
+    memcpy(name, pptr, (size_t)plen); name[plen] = 0;
+    int rc = remove(name);
+    int why = errno;
+    free(name);
+    return rc == 0 || rev_file_error(out, "cannot delete ", path, strerror(why));
+}
+REV_API int64_t rev_byte_at(rev_str s, int64_t i, int line, int col) {
+    int64_t n = rev_str_len(s);
+    rev_index(i, n, line, col);
+    return (int64_t)(unsigned char)rev_str_ptr(&s)[i];
+}
+REV_API rev_str rev_char_from(int64_t code, int line, int col) {
+    if (code < 0 || code > 255) rev_panic("byte value out of range 0..255", line, col);
+    char c = (char)(unsigned char)code;
+    return rev_copy(&c, 1);
+}
+REV_API rev_str rev_to_hex(int64_t v, int line, int col) {
+    (void)line; (void)col;
+    char buf[16];
+    uint64_t u = (uint64_t)v;
+    int i = 16;
+    do {
+        unsigned d = (unsigned)(u & 15u);
+        buf[--i] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        u >>= 4;
+    } while (u);
+    return rev_copy(buf + i, 16 - i);
+}
 REV_API bool rev_env(rev_str key, rev_str *out, int line, int col) {
     int64_t n = rev_str_len(key);
     if (n <= 0 || memchr(rev_str_ptr(&key), 0, (size_t)n)) return false;
@@ -493,6 +552,25 @@ REV_API bool rev_parse_int(rev_str s, int64_t *out, int line, int col) {
     }
     if (!neg && v == INT64_MIN) return false;
     *out = neg ? v : -v;
+    return true;
+}
+REV_API bool rev_parse_hex(rev_str s, int64_t *out, int line, int col) {
+    (void)line; (void)col;
+    s = rev_view_trim(s);
+    int64_t n = rev_str_len(s);
+    const char *p = rev_str_ptr(&s);
+    if (n >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; n -= 2; }
+    if (n <= 0 || n > 16) return false;
+    uint64_t v = 0;
+    for (int64_t i = 0; i < n; i++) {
+        char c = p[i];
+        uint64_t d = (c >= '0' && c <= '9') ? (uint64_t)(c - '0')
+                   : (c >= 'a' && c <= 'f') ? (uint64_t)(c - 'a' + 10)
+                   : (c >= 'A' && c <= 'F') ? (uint64_t)(c - 'A' + 10) : 99;
+        if (d > 15) return false;
+        v = (v << 4) | d;
+    }
+    *out = (int64_t)v;
     return true;
 }
 REV_API bool rev_parse_float(rev_str s, double *out, int line, int col) {
