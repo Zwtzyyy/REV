@@ -27,6 +27,7 @@ pub enum Ty {
     Bool,
     Str,
     List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     /// Variants, in order: `none`, `some(value)`.
     Option(Box<Ty>),
     /// Variants, in order: `ok(value)`, `error(message)`. `Nothing` inside
@@ -77,7 +78,7 @@ pub fn variants(structs: &[Struct], ty: &Ty) -> Option<Vec<Variant>> {
 
 pub fn moves(structs: &[Struct], ty: &Ty) -> bool {
     match ty {
-        Ty::Str | Ty::List(_) | Ty::Result(_) => true,
+        Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Result(_) => true,
         Ty::Option(t) => moves(structs, t),
         Ty::Struct(i) => structs[*i].moves,
         _ => false,
@@ -209,6 +210,12 @@ pub enum Op {
     Clone,
     Assert,
     Sqrt,
+    MapNew,
+    MapSet,
+    MapGet,
+    MapHas,
+    MapDel,
+    MapKeys,
 }
 
 pub enum Piece {

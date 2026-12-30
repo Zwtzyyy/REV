@@ -1,0 +1,25 @@
+fn main() {
+    var ages: Map[str, int] = Map()
+    ages.set("ada", 36)
+    ages.set("bob", 25)
+    ages.set("ada", 37)
+    print(ages.len())
+    print(ages.has("ada"), ages.has("eve"))
+    print(ages.get("ada").get_or(0), ages.get("eve").get_or(-1))
+    let removed = ages.del("bob")
+    print(removed, ages.len(), ages.has("bob"))
+
+    var rev_map = Map[int, str]()
+    for i in 0..20 {
+        rev_map.set(i, "item_{i}")
+    }
+    print(rev_map.len(), rev_map.get(15).get_or("none"))
+    let ks = rev_map.keys()
+    print(ks.len())
+}
+# expect: 2
+# expect: true false
+# expect: 37 -1
+# expect: true 1 false
+# expect: 20 item_15
+# expect: 20

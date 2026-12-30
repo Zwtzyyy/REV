@@ -30,11 +30,11 @@ pub struct Token {
 }
 
 const KEYWORDS: &[&str] = &[
-    "and", "break", "continue", "else", "enum", "extern", "false", "fn", "for", "if", "in", "let", "match", "mut",
-    "not", "or", "own", "return", "struct", "true", "var", "while",
+    "and", "break", "continue", "else", "enum", "extern", "false", "fn", "for", "if", "import", "in", "let", "match",
+    "mut", "not", "or", "own", "return", "struct", "true", "var", "while",
 ];
 const RESERVED: &[&str] = &[
-    "as", "async", "await", "const", "defer", "impl", "import", "pub", "trait", "type", "unsafe",
+    "as", "async", "await", "const", "defer", "impl", "pub", "trait", "type", "unsafe",
 ];
 /// Longest first, so that `..=` wins over `..`.
 const PUNCT: &[&str] = &[

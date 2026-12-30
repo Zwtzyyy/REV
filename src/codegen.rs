@@ -134,9 +134,17 @@ impl<'a> Gen<'a> {
     // ---- types ----
 
     fn ty(&mut self, t: &Ty) -> String {
-        if let Ty::List(inner) | Ty::Option(inner) | Ty::Result(inner) = t {
-            self.ty(inner);
-            self.made.insert(t.clone());
+        match t {
+            Ty::List(inner) | Ty::Option(inner) | Ty::Result(inner) => {
+                self.ty(inner);
+                self.made.insert(t.clone());
+            }
+            Ty::Map(k, v) => {
+                self.ty(k);
+                self.ty(v);
+                self.made.insert(t.clone());
+            }
+            _ => {}
         }
         self.ty_name(t)
     }
@@ -149,6 +157,7 @@ impl<'a> Gen<'a> {
             Ty::Bool => "bool".into(),
             Ty::Str => "rev_str".into(),
             Ty::List(t) => format!("L_{}", self.ty_name(t)),
+            Ty::Map(k, v) => format!("M_{}_{}", self.ty_name(k), self.ty_name(v)),
             Ty::Option(t) => format!("O_{}", self.ty_name(t)),
             Ty::Result(t) => format!("R_{}", self.ty_name(t)),
             Ty::Struct(i) => format!("rs_{}", self.p.structs[*i].name),
@@ -224,6 +233,13 @@ impl<'a> Gen<'a> {
         line!(self, "struct {} {{", self.ty_name(t));
         if let Ty::List(item) = t {
             line!(self, "    {} *ptr; int64_t len, cap;", self.ty_name(item));
+        } else if let Ty::Map(k, v) = t {
+            line!(
+                self,
+                "    uint8_t *states; {} *keys; {} *vals; int64_t len, cap, used;",
+                self.ty_name(k),
+                self.ty_name(v)
+            );
         } else if let Some(all) = self.variants(t) {
             // Tag 0 is the zeroed state left behind by a move.
             line!(self, "    uint8_t tag;");
@@ -296,6 +312,108 @@ impl<'a> Gen<'a> {
                 line!(self, "REV_FN void push_{n}({n} *v, {it} x) {{");
                 line!(self, "    if (REV_UNLIKELY(v->len == v->cap)) grow_{n}(v);");
                 line!(self, "    v->ptr[v->len++] = x;\n}}");
+            }
+            Ty::Map(k, v) => {
+                let kt = self.ty_name(k);
+                let vt = self.ty_name(v);
+                let hash_expr = if **k == Ty::Str { "rev_hash_str(k)" } else { "rev_hash_u64((uint64_t)k)" };
+                let eq_expr = if **k == Ty::Str { "rev_str_eq(a, b)" } else { "a == b" };
+                line!(self, "REV_FN uint64_t hash_{n}({kt} k) {{ return {hash_expr}; }}");
+                line!(self, "REV_FN bool eq_{n}({kt} a, {kt} b) {{ return {eq_expr}; }}");
+                line!(self, "REV_FN void drop_{n}({n} *m) {{");
+                line!(self, "    if (!m->cap) return;");
+                if self.moves(k) || self.moves(v) {
+                    line!(self, "    for (int64_t i = 0; i < m->cap; i++) if (m->states[i] == 1) {{");
+                    if self.moves(k) {
+                        line!(self, "        {}(&m->keys[i]);", self.drop_fn(k));
+                    }
+                    if self.moves(v) {
+                        line!(self, "        {}(&m->vals[i]);", self.drop_fn(v));
+                    }
+                    line!(self, "    }}");
+                }
+                line!(self, "    rev_free(m->states, m->cap, 1);");
+                line!(self, "    rev_free(m->keys, m->cap, sizeof({kt}));");
+                line!(self, "    rev_free(m->vals, m->cap, sizeof({vt}));");
+                line!(self, "}}");
+                line!(self, "REV_FN void map_rehash_{n}({n} *m, int64_t new_cap) {{");
+                line!(self, "    uint8_t *ns = (uint8_t *)rev_alloc(new_cap, 1);");
+                line!(self, "    memset(ns, 0, (size_t)new_cap);");
+                line!(self, "    {kt} *nk = ({kt} *)rev_alloc(new_cap, sizeof({kt}));");
+                line!(self, "    {vt} *nv = ({vt} *)rev_alloc(new_cap, sizeof({vt}));");
+                line!(self, "    uint64_t mask = (uint64_t)(new_cap - 1);");
+                line!(self, "    for (int64_t i = 0; i < m->cap; i++) if (m->states[i] == 1) {{");
+                line!(self, "        uint64_t idx = hash_{n}(m->keys[i]) & mask;");
+                line!(self, "        while (ns[idx] == 1) idx = (idx + 1) & mask;");
+                line!(self, "        ns[idx] = 1; nk[idx] = m->keys[i]; nv[idx] = m->vals[i];");
+                line!(self, "    }}");
+                line!(self, "    if (m->cap) {{");
+                line!(self, "        rev_free(m->states, m->cap, 1);");
+                line!(self, "        rev_free(m->keys, m->cap, sizeof({kt}));");
+                line!(self, "        rev_free(m->vals, m->cap, sizeof({vt}));");
+                line!(self, "    }}");
+                line!(self, "    m->states = ns; m->keys = nk; m->vals = nv; m->cap = new_cap; m->used = m->len;");
+                line!(self, "}}");
+                line!(self, "REV_FN {n} clone_{n}(const {n} *m) {{");
+                line!(self, "    if (!m->len) return ({n}){{0}};");
+                line!(self, "    {n} r = {{0}};");
+                line!(self, "    int64_t cap = 8; while (cap * 3 < m->len * 4) cap *= 2;");
+                line!(self, "    r.states = (uint8_t *)rev_alloc(cap, 1); memset(r.states, 0, (size_t)cap);");
+                line!(self, "    r.keys = ({kt} *)rev_alloc(cap, sizeof({kt}));");
+                line!(self, "    r.vals = ({vt} *)rev_alloc(cap, sizeof({vt}));");
+                line!(self, "    r.cap = cap; uint64_t mask = (uint64_t)(cap - 1);");
+                line!(self, "    for (int64_t i = 0; i < m->cap; i++) if (m->states[i] == 1) {{");
+                line!(self, "        uint64_t idx = hash_{n}(m->keys[i]) & mask;");
+                line!(self, "        while (r.states[idx] == 1) idx = (idx + 1) & mask;");
+                line!(self, "        r.states[idx] = 1;");
+                line!(self, "        r.keys[idx] = {};", self.clone_of(k, "m->keys[i]"));
+                line!(self, "        r.vals[idx] = {};", self.clone_of(v, "m->vals[i]"));
+                line!(self, "        r.len++; r.used++;");
+                line!(self, "    }}");
+                line!(self, "    return r;\n}}");
+                line!(self, "REV_FN int64_t map_slot_{n}(const {n} *m, {kt} k) {{");
+                line!(self, "    if (!m->len) return -1;");
+                line!(self, "    uint64_t mask = (uint64_t)(m->cap - 1), idx = hash_{n}(k) & mask;");
+                line!(self, "    for (;;) {{");
+                line!(self, "        uint8_t st = m->states[idx];");
+                line!(self, "        if (st == 0) return -1;");
+                line!(self, "        if (st == 1 && eq_{n}(m->keys[idx], k)) return (int64_t)idx;");
+                line!(self, "        idx = (idx + 1) & mask;");
+                line!(self, "    }}\n}}");
+                line!(self, "REV_FN void map_set_{n}({n} *m, {kt} k, {vt} val) {{");
+                line!(self, "    if ((m->used + 1) * 4 >= m->cap * 3) map_rehash_{n}(m, m->cap ? m->cap * 2 : 8);");
+                line!(self, "    uint64_t mask = (uint64_t)(m->cap - 1), idx = hash_{n}(k) & mask;");
+                line!(self, "    int64_t tomb = -1;");
+                line!(self, "    for (;;) {{");
+                line!(self, "        uint8_t st = m->states[idx];");
+                line!(self, "        if (st == 0) {{");
+                line!(self, "            int64_t dst = tomb >= 0 ? tomb : (int64_t)idx;");
+                line!(self, "            if (tomb < 0) m->used++;");
+                line!(self, "            m->states[dst] = 1; m->keys[dst] = k; m->vals[dst] = val; m->len++;");
+                line!(self, "            return;\n        }}");
+                line!(self, "        if (st == 1 && eq_{n}(m->keys[idx], k)) {{");
+                if self.moves(k) {
+                    line!(self, "            {}(&k);", self.drop_fn(k));
+                }
+                if self.moves(v) {
+                    line!(self, "            {}(&m->vals[idx]);", self.drop_fn(v));
+                }
+                line!(self, "            m->vals[idx] = val; return;\n        }}");
+                line!(self, "        if (st == 2 && tomb < 0) tomb = (int64_t)idx;");
+                line!(self, "        idx = (idx + 1) & mask;");
+                line!(self, "    }}\n}}");
+                line!(self, "REV_FN bool map_get_{n}(const {n} *m, {kt} k, {vt} *out) {{");
+                line!(self, "    int64_t s = map_slot_{n}(m, k); if (s < 0) return false;");
+                line!(self, "    *out = {}; return true;\n}}", self.clone_of(v, "m->vals[s]"));
+                line!(self, "REV_FN bool map_del_{n}({n} *m, {kt} k) {{");
+                line!(self, "    int64_t s = map_slot_{n}(m, k); if (s < 0) return false;");
+                if self.moves(k) {
+                    line!(self, "    {}(&m->keys[s]);", self.drop_fn(k));
+                }
+                if self.moves(v) {
+                    line!(self, "    {}(&m->vals[s]);", self.drop_fn(v));
+                }
+                line!(self, "    m->states[s] = 2; m->len--; return true;\n}}");
             }
             _ => unreachable!(),
         }
@@ -935,6 +1053,37 @@ impl<'a> Gen<'a> {
             Op::Sqrt => {
                 let f = if e.ty == Ty::Float(32) { "sqrtf" } else { "sqrt" };
                 self.save(&e.ty, &format!("{f}({})", v[0]))
+            }
+            Op::MapNew => self.save(&e.ty, "{0}"),
+            Op::MapSet => {
+                let n = self.ty(arg_ty.unwrap());
+                line!(self, "map_set_{n}(&{}, {}, {});", v[0], v[1], v[2]);
+                String::new()
+            }
+            Op::MapGet => {
+                let mn = self.ty(arg_ty.unwrap());
+                let Ty::Option(vt) = &e.ty else { unreachable!() };
+                let out = self.save(vt, "{0}");
+                let some = self.built(&e.ty, 1, std::slice::from_ref(&out));
+                let none = self.built(&e.ty, 0, &[]);
+                self.save(&e.ty, &format!("map_get_{mn}(&{}, {}, &{out}) ? {some} : {none}", v[0], v[1]))
+            }
+            Op::MapHas => {
+                let mn = self.ty(arg_ty.unwrap());
+                self.save(&e.ty, &format!("map_slot_{mn}(&{}, {}) >= 0", v[0], v[1]))
+            }
+            Op::MapDel => {
+                let mn = self.ty(arg_ty.unwrap());
+                self.save(&e.ty, &format!("map_del_{mn}(&{}, {})", v[0], v[1]))
+            }
+            Op::MapKeys => {
+                let Ty::Map(kt, _) = arg_ty.unwrap() else { unreachable!() };
+                let ln = self.ty(&e.ty);
+                let r = self.save(&e.ty, "{0}");
+                let idx = self.fresh();
+                let item = self.clone_of(kt, &format!("{}.keys[{idx}]", v[0]));
+                line!(self, "for (int64_t {idx} = 0; {idx} < {}.cap; {idx}++) if ({}.states[{idx}] == 1) push_{ln}(&{r}, {item});", v[0], v[0]);
+                r
             }
         }
     }

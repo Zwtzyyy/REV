@@ -9,8 +9,9 @@ use std::collections::HashMap;
 const BUILTINS: &[&str] = &[
     "print", "len", "push", "pop", "remove", "clone", "assert", "sqrt", "some", "none", "ok", "error", "get_or",
 ];
+const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
 /// Types with something inside, which need brackets.
-const GENERIC: &[&str] = &["Option", "Result"];
+const GENERIC: &[&str] = &["Option", "Result", "Map"];
 const TYPES: &[(&str, Ty)] = &[
     ("int", Ty::Int(IntTy::INT)),
     ("i8", Ty::Int(IntTy { signed: true, bits: 8 })),
@@ -40,6 +41,12 @@ struct Checker {
     struct_names: HashMap<String, (usize, Span)>,
     sigs: Vec<Sig>,
     func_names: HashMap<String, usize>,
+    // Generics:
+    type_subst: HashMap<String, Ty>,
+    generic_structs: HashMap<String, ast::Struct>,
+    generic_enums: HashMap<String, ast::Enum>,
+    generic_funcs: HashMap<String, ast::Func>,
+    mono_funcs: Vec<(usize, Func)>,
     // Per function:
     ret: Option<Ty>,
     locals: Vec<Local>,
@@ -53,10 +60,14 @@ pub fn check(prog: &ast::Program) -> Result<Program, Vec<Diag>> {
     if !c.diags.is_empty() {
         return Err(c.diags);
     }
-    c.declare_funcs(&prog.funcs);
+    let non_generic = c.declare_funcs(&prog.funcs);
     let mut funcs = vec![];
-    for (i, f) in prog.funcs.iter().enumerate() {
-        funcs.push(c.func(f, i));
+    for (ast_i, sig_i) in non_generic {
+        funcs.push(c.func(&prog.funcs[ast_i], sig_i));
+    }
+    c.mono_funcs.sort_by_key(|(idx, _)| *idx);
+    for (_, mf) in std::mem::take(&mut c.mono_funcs) {
+        funcs.push(mf);
     }
     let main = c.func_names.get("main").copied();
     match main {
@@ -155,6 +166,7 @@ impl Checker {
         match ty {
             Ty::Struct(i) => self.structs[*i].name.clone(),
             Ty::List(t) => format!("[{}]", self.show(t)),
+            Ty::Map(k, v) => format!("Map[{}, {}]", self.show(k), self.show(v)),
             Ty::Option(t) => format!("Option[{}]", self.show(t)),
             Ty::Result(t) if **t == Ty::Nothing => "Result".into(),
             Ty::Result(t) => format!("Result[{}]", self.show(t)),
@@ -191,11 +203,33 @@ impl Checker {
         let mut structs = vec![];
         let mut enums = vec![];
         for s in &prog.structs {
+            if !s.type_params.is_empty() {
+                if !self.name_is_taken(&s.name) {
+                    self.unique(s.type_params.iter(), "type parameter");
+                    self.generic_structs.insert(s.name.name.clone(), ast::Struct {
+                        name: s.name.clone(),
+                        type_params: s.type_params.clone(),
+                        fields: s.fields.clone(),
+                    });
+                }
+                continue;
+            }
             if let Some(i) = self.declare_type(&s.name) {
                 structs.push((i, s));
             }
         }
         for e in &prog.enums {
+            if !e.type_params.is_empty() {
+                if !self.name_is_taken(&e.name) {
+                    self.unique(e.type_params.iter(), "type parameter");
+                    self.generic_enums.insert(e.name.name.clone(), ast::Enum {
+                        name: e.name.clone(),
+                        type_params: e.type_params.clone(),
+                        variants: e.variants.clone(),
+                    });
+                }
+                continue;
+            }
             if let Some(i) = self.declare_type(&e.name) {
                 enums.push((i, e));
             }
@@ -277,15 +311,123 @@ impl Checker {
         state[i] = 2;
     }
 
-    fn declare_funcs(&mut self, decls: &[ast::Func]) {
-        for (i, f) in decls.iter().enumerate() {
+    fn declare_funcs(&mut self, decls: &[ast::Func]) -> Vec<(usize, usize)> {
+        let mut out = vec![];
+        for (ast_i, f) in decls.iter().enumerate() {
+            if !f.type_params.is_empty() {
+                if !self.name_is_taken(&f.name) && !self.generic_funcs.contains_key(&f.name.name) {
+                    self.unique(f.type_params.iter(), "type parameter");
+                    self.generic_funcs.insert(f.name.name.clone(), ast::Func {
+                        is_extern: f.is_extern,
+                        name: f.name.clone(),
+                        type_params: f.type_params.clone(),
+                        params: f.params.clone(),
+                        ret: f.ret.clone(),
+                        body: f.body.clone(),
+                        end: f.end,
+                    });
+                }
+                continue;
+            }
+            let i = self.sigs.len();
             if !self.name_is_taken(&f.name) {
                 self.func_names.insert(f.name.name.clone(), i);
             }
             let params = f.params.iter().map(|p| (p.name.name.clone(), p.access, self.ty(&p.ty))).collect();
             let ret = f.ret.as_ref().map_or(Ty::Nothing, |t| self.ty(t));
             self.sigs.push(Sig { span: f.name.span, params, ret });
+            out.push((ast_i, i));
         }
+        out
+    }
+
+    fn mangle(&self, base: &str, tys: &[Ty]) -> String {
+        let mut s = format!("{base}__");
+        for (i, t) in tys.iter().enumerate() {
+            if i > 0 {
+                s.push_str("__");
+            }
+            s.push_str(&self.ty_key(t));
+        }
+        s
+    }
+
+    fn ty_key(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Int(it) => format!("{}{}", if it.signed { "i" } else { "u" }, it.bits),
+            Ty::Float(b) => format!("f{b}"),
+            Ty::Bool => "bool".into(),
+            Ty::Str => "str".into(),
+            Ty::List(t) => format!("L_{}", self.ty_key(t)),
+            Ty::Map(k, v) => format!("M_{}_{}", self.ty_key(k), self.ty_key(v)),
+            Ty::Option(t) => format!("O_{}", self.ty_key(t)),
+            Ty::Result(t) => format!("R_{}", self.ty_key(t)),
+            Ty::Struct(i) => self.structs[*i].name.clone(),
+            Ty::Nothing => "void".into(),
+            Ty::Error => "err".into(),
+        }
+    }
+
+    fn instantiate_struct(&mut self, name: &str, args: &[Ty], span: Span) -> Ty {
+        let mangled = self.mangle(name, args);
+        if let Some(&(idx, _)) = self.struct_names.get(&mangled) {
+            return Ty::Struct(idx);
+        }
+        if let Some(gs) = self.generic_structs.get(name).cloned() {
+            if args.len() != gs.type_params.len() {
+                self.err(Diag::new("E0104", span, format!("`{name}` expects {} type argument(s), got {}", gs.type_params.len(), args.len())));
+                return Ty::Error;
+            }
+            let idx = self.structs.len();
+            self.struct_names.insert(mangled.clone(), (idx, gs.name.span));
+            self.structs.push(Struct { name: mangled, fields: vec![], variants: vec![], moves: false });
+            let old_subst = std::mem::take(&mut self.type_subst);
+            for (tp, ty) in gs.type_params.iter().zip(args) {
+                self.type_subst.insert(tp.name.clone(), ty.clone());
+            }
+            let mut fields = vec![];
+            let mut any_moves = false;
+            for (fname, fty) in &gs.fields {
+                let t = self.ty(fty);
+                any_moves |= self.moves(&t);
+                fields.push((fname.name.clone(), t));
+            }
+            self.type_subst = old_subst;
+            self.structs[idx].fields = fields;
+            self.structs[idx].moves = any_moves;
+            return Ty::Struct(idx);
+        }
+        if let Some(ge) = self.generic_enums.get(name).cloned() {
+            if args.len() != ge.type_params.len() {
+                self.err(Diag::new("E0104", span, format!("`{name}` expects {} type argument(s), got {}", ge.type_params.len(), args.len())));
+                return Ty::Error;
+            }
+            let idx = self.structs.len();
+            self.struct_names.insert(mangled.clone(), (idx, ge.name.span));
+            self.structs.push(Struct { name: mangled, fields: vec![], variants: vec![], moves: false });
+            let old_subst = std::mem::take(&mut self.type_subst);
+            for (tp, ty) in ge.type_params.iter().zip(args) {
+                self.type_subst.insert(tp.name.clone(), ty.clone());
+            }
+            let mut variants = vec![];
+            let mut any_moves = false;
+            for (vname, vfields) in &ge.variants {
+                let mut vtys = vec![];
+                for (_, ft) in vfields {
+                    let t = self.ty(ft);
+                    any_moves |= self.moves(&t);
+                    vtys.push(t);
+                }
+                variants.push(Variant { name: vname.name.clone(), values: vtys });
+            }
+            self.type_subst = old_subst;
+            self.structs[idx].variants = variants;
+            self.structs[idx].moves = any_moves;
+            return Ty::Struct(idx);
+        }
+        let d = Diag::new("E0104", span, format!("`{name}` cannot have a type in brackets"));
+        self.err(d.help("only `Option[T]`, `Result[T]`, and generic types do; a list is written `[T]`"));
+        Ty::Error
     }
 
     fn ty(&mut self, t: &ast::Type) -> Ty {
@@ -294,17 +436,32 @@ impl Checker {
                 Ty::Error => Ty::Error,
                 t => Ty::List(Box::new(t)),
             },
-            ast::Type::Of(id, inner) => {
-                let inner = self.ty(inner);
+            ast::Type::Of(id, args) => {
+                let resolved: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
+                if resolved.iter().any(|t| *t == Ty::Error) {
+                    return Ty::Error;
+                }
                 match id.name.as_str() {
-                    _ if inner == Ty::Error => Ty::Error,
-                    "Option" => Ty::Option(Box::new(inner)),
-                    "Result" => Ty::Result(Box::new(inner)),
-                    _ => {
-                        let d = Diag::new("E0104", id.span, format!("`{}` cannot have a type in brackets", id.name));
-                        self.err(d.help("only `Option[T]` and `Result[T]` do; a list is written `[T]`"));
+                    "Option" if resolved.len() == 1 => Ty::Option(Box::new(resolved.into_iter().next().unwrap())),
+                    "Result" if resolved.len() == 1 => Ty::Result(Box::new(resolved.into_iter().next().unwrap())),
+                    "Map" if resolved.len() == 2 => {
+                        let mut it = resolved.into_iter();
+                        let (k, v) = (it.next().unwrap(), it.next().unwrap());
+                        if !matches!(k, Ty::Int(_) | Ty::Bool | Ty::Str) {
+                            self.err(Diag::new("E0104", id.span, "Map keys must be numbers, `bool`, or `str`"));
+                            return Ty::Error;
+                        }
+                        Ty::Map(Box::new(k), Box::new(v))
+                    }
+                    "Option" | "Result" => {
+                        self.err(Diag::new("E0104", id.span, format!("`{}` expects 1 type argument", id.name)));
                         Ty::Error
                     }
+                    "Map" => {
+                        self.err(Diag::new("E0104", id.span, "`Map` expects 2 type arguments, like `Map[str, int]`"));
+                        Ty::Error
+                    }
+                    _ => self.instantiate_struct(&id.name, &resolved, id.span),
                 }
             }
             ast::Type::Name(id) if id.name == "Result" => Ty::Result(Box::new(Ty::Nothing)),
@@ -314,6 +471,9 @@ impl Checker {
                 Ty::Error
             }
             ast::Type::Name(id) => {
+                if let Some(t) = self.type_subst.get(&id.name) {
+                    return t.clone();
+                }
                 if let Some(t) = TYPES.iter().find(|t| t.0 == id.name) {
                     return t.1.clone();
                 }
@@ -890,7 +1050,7 @@ impl Checker {
                     }
                 }
             }
-            ast::ExprKind::Call { name, args, method } => self.call(name, args, *method, span, want),
+            ast::ExprKind::Call { name, type_args, args, method } => self.call(name, type_args, args, *method, span, want),
         }
     }
 
@@ -986,7 +1146,7 @@ impl Checker {
             return self.pieces(parts, out, args);
         }
         let v = self.value(e, None);
-        if matches!(v.ty, Ty::List(_) | Ty::Struct(_) | Ty::Option(_) | Ty::Result(_)) {
+        if matches!(v.ty, Ty::List(_) | Ty::Map(..) | Ty::Struct(_) | Ty::Option(_) | Ty::Result(_)) {
             let d = Diag::new("E0107", e.span, format!("cannot turn {} into text", self.show(&v.ty)));
             let parts = variants(&self.structs, &v.ty).is_some();
             let help = if parts { "use `match` to get at what is inside" } else { "use its fields or elements one at a time" };
@@ -996,12 +1156,15 @@ impl Checker {
         args.push(self.operand(v));
     }
 
-    fn call(&mut self, name: &ast::Ident, args: &[ast::Arg], method: bool, span: Span, want: Option<&Ty>) -> Expr {
+    fn call(&mut self, name: &ast::Ident, type_args: &[ast::Type], args: &[ast::Arg], method: bool, span: Span, want: Option<&Ty>) -> Expr {
         if let (true, Some(ty)) = (method, args.first().and_then(|a| self.enum_name(&a.expr))) {
             return self.variant(ty, name, &args[1..], span);
         }
         if let Some(&(s, _)) = self.struct_names.get(&name.name) {
             return self.struct_literal(s, args, span);
+        }
+        if self.generic_structs.contains_key(&name.name) {
+            return self.generic_struct_literal(name, type_args, args, span);
         }
         for a in args {
             if let Some(n) = &a.name {
@@ -1020,10 +1183,40 @@ impl Checker {
             }
             return Expr { kind: ExprKind::Op(Op::Call(f), out), ty: ret, span };
         }
+        if self.generic_funcs.contains_key(&name.name) {
+            return self.call_generic(name, type_args, args, method, span);
+        }
         if let Some((_, ty)) = TYPES.iter().find(|t| t.0 == name.name) {
             return self.convert(name, args, ty, span);
         }
-        if BUILTINS.contains(&name.name.as_str()) {
+        if name.name == "Map" {
+            if !self.count(name, args.len(), 0) {
+                return self.bad(span);
+            }
+            let ty = if !type_args.is_empty() {
+                if type_args.len() != 2 {
+                    self.err(Diag::new("E0104", name.span, "`Map` expects 2 type arguments, like `Map[str, int]`"));
+                    return self.bad(span);
+                }
+                let k = self.ty(&type_args[0]);
+                let v = self.ty(&type_args[1]);
+                if k == Ty::Error || v == Ty::Error {
+                    return self.bad(span);
+                }
+                if !matches!(k, Ty::Int(_) | Ty::Bool | Ty::Str) {
+                    self.err(Diag::new("E0104", name.span, "Map keys must be numbers, `bool`, or `str`"));
+                    return self.bad(span);
+                }
+                Ty::Map(Box::new(k), Box::new(v))
+            } else if let Some(Ty::Map(k, v)) = want {
+                Ty::Map(k.clone(), v.clone())
+            } else {
+                self.err(Diag::new("E0104", name.span, "say what types the Map holds, like `Map[str, int]()`"));
+                return self.bad(span);
+            };
+            return Expr { kind: ExprKind::Op(Op::MapNew, vec![]), ty, span };
+        }
+        if BUILTINS.contains(&name.name.as_str()) || MAP_OPS.contains(&name.name.as_str()) {
             return self.builtin(name, args, method, span, want);
         }
         if let Some(n) = NATIVES.iter().find(|n| n.name == name.name) {
@@ -1129,6 +1322,150 @@ impl Checker {
         Expr { kind: ExprKind::Op(Op::Struct(order), out), ty: Ty::Struct(s), span }
     }
 
+    fn unify_type(&self, pat: &ast::Type, concrete: &Ty, map: &mut HashMap<String, Ty>) {
+        match (pat, concrete) {
+            (ast::Type::Name(id), ty) => {
+                if !TYPES.iter().any(|t| t.0 == id.name) && !self.struct_names.contains_key(&id.name) {
+                    map.entry(id.name.clone()).or_insert_with(|| ty.clone());
+                }
+            }
+            (ast::Type::List(p), Ty::List(c)) => self.unify_type(p, c, map),
+            (ast::Type::Of(id, ps), Ty::Option(c)) if id.name == "Option" && ps.len() == 1 => {
+                self.unify_type(&ps[0], c, map);
+            }
+            (ast::Type::Of(id, ps), Ty::Result(c)) if id.name == "Result" && ps.len() == 1 => {
+                self.unify_type(&ps[0], c, map);
+            }
+            _ => {}
+        }
+    }
+
+    fn generic_struct_literal(&mut self, name: &ast::Ident, type_args: &[ast::Type], args: &[ast::Arg], span: Span) -> Expr {
+        if !type_args.is_empty() {
+            let resolved: Vec<Ty> = type_args.iter().map(|t| self.ty(t)).collect();
+            if resolved.iter().any(|t| *t == Ty::Error) {
+                return self.bad(span);
+            }
+            if let Ty::Struct(s) = self.instantiate_struct(&name.name, &resolved, span) {
+                return self.struct_literal(s, args, span);
+            }
+            return self.bad(span);
+        }
+        let gs = self.generic_structs[&name.name].clone();
+        let mut map = HashMap::new();
+        for a in args {
+            if let Some(n) = &a.name {
+                if let Some((_, fty)) = gs.fields.iter().find(|(fnm, _)| fnm.name == n.name) {
+                    let val = self.value(&a.expr, None);
+                    self.unify_type(fty, &val.ty, &mut map);
+                }
+            }
+        }
+        let mut resolved = Vec::with_capacity(gs.type_params.len());
+        for tp in &gs.type_params {
+            let Some(ty) = map.get(&tp.name).cloned() else {
+                self.err(Diag::new("E0104", name.span, format!("cannot infer type `{}` for `{}`", tp.name, name.name)));
+                return self.bad(span);
+            };
+            resolved.push(ty);
+        }
+        if let Ty::Struct(s) = self.instantiate_struct(&name.name, &resolved, span) {
+            return self.struct_literal(s, args, span);
+        }
+        self.bad(span)
+    }
+
+    fn call_generic(&mut self, name: &ast::Ident, type_args: &[ast::Type], args: &[ast::Arg], method: bool, span: Span) -> Expr {
+        let gf = self.generic_funcs[&name.name].clone();
+        if !self.count(name, args.len(), gf.params.len()) {
+            return self.bad(span);
+        }
+        let mut map = HashMap::new();
+        if !type_args.is_empty() {
+            if type_args.len() != gf.type_params.len() {
+                self.err(Diag::new("E0104", name.span, format!("`{}` expects {} type argument(s), got {}", name.name, gf.type_params.len(), type_args.len())));
+                return self.bad(span);
+            }
+            for (tp, ta) in gf.type_params.iter().zip(type_args) {
+                let t = self.ty(ta);
+                if t == Ty::Error {
+                    return self.bad(span);
+                }
+                map.insert(tp.name.clone(), t);
+            }
+        } else {
+            for (a, p) in args.iter().zip(&gf.params) {
+                let val = self.value(&a.expr, None);
+                self.unify_type(&p.ty, &val.ty, &mut map);
+            }
+        }
+        let mut resolved = Vec::with_capacity(gf.type_params.len());
+        for tp in &gf.type_params {
+            let Some(ty) = map.get(&tp.name).cloned() else {
+                self.err(Diag::new("E0104", name.span, format!("cannot infer type `{}` for `{}`", tp.name, name.name)));
+                return self.bad(span);
+            };
+            resolved.push(ty);
+        }
+        let mangled = self.mangle(&gf.name.name, &resolved);
+        let f_idx = if let Some(&idx) = self.func_names.get(&mangled) {
+            idx
+        } else {
+            let idx = self.sigs.len();
+            self.func_names.insert(mangled.clone(), idx);
+            let old_subst = std::mem::replace(&mut self.type_subst, map);
+            let params: Vec<(String, Access, Ty)> =
+                gf.params.iter().map(|p| (p.name.name.clone(), p.access, self.ty(&p.ty))).collect();
+            let ret = gf.ret.as_ref().map_or(Ty::Nothing, |t| self.ty(t));
+            self.sigs.push(Sig { span: gf.name.span, params: params.clone(), ret: ret.clone() });
+
+            let old_locals = std::mem::take(&mut self.locals);
+            let old_scopes = std::mem::replace(&mut self.scopes, vec![vec![]]);
+            let old_loops = std::mem::replace(&mut self.loops, 0);
+            let old_ret = self.ret.replace(ret.clone());
+
+            let mut param_ids = vec![];
+            for (i, p) in gf.params.iter().enumerate() {
+                let kind = match p.access {
+                    Access::Read => LocalKind::Read,
+                    Access::Mut => LocalKind::Mut,
+                    Access::Own => LocalKind::Own,
+                };
+                param_ids.push(self.declare(&p.name, params[i].2.clone(), kind));
+            }
+            let body = self.block(&gf.body);
+            if !is_nothing(&ret) && !always_leaves(&body) {
+                let d = Diag::new("E0105", gf.end, format!("`{}` can end without returning a value", gf.name.name))
+                    .label("the end is reachable")
+                    .note(gf.name.span, format!("promises to return {}", self.show(&ret)));
+                self.err(d);
+            }
+            let compiled = Func {
+                is_extern: false,
+                name: mangled,
+                params: param_ids,
+                ret,
+                locals: std::mem::take(&mut self.locals),
+                body,
+            };
+            self.mono_funcs.push((idx, compiled));
+
+            self.locals = old_locals;
+            self.scopes = old_scopes;
+            self.loops = old_loops;
+            self.ret = old_ret;
+            self.type_subst = old_subst;
+            idx
+        };
+
+        let (params, ret) = (self.sigs[f_idx].params.clone(), self.sigs[f_idx].ret.clone());
+        let mut out = vec![];
+        for (i, (arg, (pname, access, ty))) in args.iter().zip(&params).enumerate() {
+            out.push(self.arg(arg, pname, *access, ty, method && i == 0));
+        }
+        Expr { kind: ExprKind::Op(Op::Call(f_idx), out), ty: ret, span }
+    }
+
     fn convert(&mut self, name: &ast::Ident, args: &[ast::Arg], to: &Ty, span: Span) -> Expr {
         if !self.count(name, args.len(), 1) {
             return self.bad(span);
@@ -1169,8 +1506,9 @@ impl Checker {
         if name.name == "ok" && args.is_empty() {
             return op(Op::Variant(0), vec![], Ty::Result(Box::new(Ty::Nothing)));
         }
-        let two = matches!(name.name.as_str(), "push" | "remove" | "get_or");
-        if !self.count(name, args.len(), 1 + two as usize) {
+        let two = matches!(name.name.as_str(), "push" | "remove" | "get_or" | "get" | "has" | "del");
+        let three = name.name == "set";
+        if !self.count(name, args.len(), 1 + two as usize + 2 * three as usize) {
             return self.bad(span);
         }
         if name.name == "assert" {
@@ -1189,9 +1527,34 @@ impl Checker {
             Diag::new("E0109", first.span, format!("`{}` needs {needs}, not {}", name.name, c.show(&ty)))
         };
         match (name.name.as_str(), &ty) {
-            ("len", Ty::List(_) | Ty::Str) => {
+            ("len", Ty::List(_) | Ty::Map(..) | Ty::Str) => {
                 let a = self.finish_arg(&args[0], first, "value", Access::Read, method);
                 op(Op::Len, vec![a], Ty::Int(IntTy::INT))
+            }
+            ("set", Ty::Map(k, v)) => {
+                let map = self.finish_arg(&args[0], first, "map", Access::Mut, method);
+                let key = self.arg(&args[1], "key", Access::Own, k, false);
+                let val = self.arg(&args[2], "value", Access::Own, v, false);
+                op(Op::MapSet, vec![map, key, val], Ty::Nothing)
+            }
+            ("get", Ty::Map(k, v)) => {
+                let map = self.finish_arg(&args[0], first, "map", Access::Read, method);
+                let key = self.arg(&args[1], "key", Access::Read, k, false);
+                op(Op::MapGet, vec![map, key], Ty::Option(v.clone()))
+            }
+            ("has", Ty::Map(k, _)) => {
+                let map = self.finish_arg(&args[0], first, "map", Access::Read, method);
+                let key = self.arg(&args[1], "key", Access::Read, k, false);
+                op(Op::MapHas, vec![map, key], Ty::Bool)
+            }
+            ("del", Ty::Map(k, _)) => {
+                let map = self.finish_arg(&args[0], first, "map", Access::Mut, method);
+                let key = self.arg(&args[1], "key", Access::Read, k, false);
+                op(Op::MapDel, vec![map, key], Ty::Bool)
+            }
+            ("keys", Ty::Map(k, _)) => {
+                let map = self.finish_arg(&args[0], first, "map", Access::Read, method);
+                op(Op::MapKeys, vec![map], Ty::List(k.clone()))
             }
             ("clone", _) => {
                 let a = self.finish_arg(&args[0], first, "value", Access::Read, method);

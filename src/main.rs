@@ -119,17 +119,54 @@ fn real_main() -> i32 {
 
 /// Later stages run only if earlier ones found nothing wrong.
 fn analyse(src: &Source) -> Result<hir::Program, Vec<Diag>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut tree = parse_file(Path::new(&src.name), src, &mut seen)?;
+    let _ = &mut tree.imports;
+    let prog = check::check(&tree)?;
+    let owner_errors = own::check(&prog);
+    if owner_errors.is_empty() { Ok(prog) } else { Err(owner_errors) }
+}
+
+fn parse_file(
+    path: &Path,
+    src: &Source,
+    seen: &mut std::collections::HashSet<PathBuf>,
+) -> Result<ast::Program, Vec<Diag>> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if !seen.insert(canon) {
+            return Ok(ast::Program::default());
+        }
+    }
     let (toks, lex_errors) = lexer::lex(&src.text);
     if !lex_errors.is_empty() {
         return Err(lex_errors);
     }
-    let (tree, parse_errors) = parser::parse(toks);
+    let (mut tree, parse_errors) = parser::parse(toks);
     if !parse_errors.is_empty() {
         return Err(parse_errors);
     }
-    let prog = check::check(&tree)?;
-    let owner_errors = own::check(&prog);
-    if owner_errors.is_empty() { Ok(prog) } else { Err(owner_errors) }
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let imports = std::mem::take(&mut tree.imports);
+    for (rel, span) in imports {
+        let mut target = base.join(&rel);
+        if target.extension().is_none() {
+            target.set_extension("rev");
+        }
+        let text = std::fs::read_to_string(&target).map_err(|e| {
+            vec![Diag::new("E0002", span, format!("cannot import `{}`: {e}", target.display()))]
+        })?;
+        let child_src = Source::new(target.to_string_lossy().replace('\\', "/"), text);
+        let child = parse_file(&target, &child_src, seen).map_err(|diags| {
+            for d in &diags {
+                eprintln!("{}", child_src.render(d));
+            }
+            diags
+        })?;
+        tree.structs.extend(child.structs);
+        tree.enums.extend(child.enums);
+        tree.funcs.extend(child.funcs);
+    }
+    Ok(tree)
 }
 
 fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, libs: &[String]) -> Result<(), String> {

@@ -33,17 +33,19 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             p.structure().map(|s| prog.structs.push(s))
         } else if p.is("enum") {
             p.enumeration().map(|e| prog.enums.push(e))
+        } else if p.is("import") {
+            p.import().map(|i| prog.imports.push(i))
         } else {
             p.fail(
-                "expected a function, struct or enum here",
-                "only `fn`, `struct` and `enum` can appear outside a function",
+                "expected a function, struct, enum or import here",
+                "only `fn`, `struct`, `enum` and `import` can appear outside a function",
             )
         };
         if r.is_err() {
             if p.i == start {
                 p.i += 1;
             }
-            while !(p.is("fn") || p.is("extern") || p.is("struct") || p.is("enum") || p.tok() == &Tok::Eof) {
+            while !(p.is("fn") || p.is("extern") || p.is("struct") || p.is("enum") || p.is("import") || p.tok() == &Tok::Eof) {
                 p.i += 1;
             }
         }
@@ -123,6 +125,37 @@ impl Parser {
         r
     }
 
+    fn import(&mut self) -> Res<(String, Span)> {
+        self.bump();
+        let sp = self.span();
+        if let Tok::Str(parts) = self.tok().clone() {
+            if parts.len() == 1 {
+                if let StrPart::Lit(path) = &parts[0] {
+                    let path = path.clone();
+                    self.bump();
+                    return Ok((path, sp));
+                }
+            }
+            return self.fail("expected a plain string path after `import`", "");
+        }
+        self.fail("expected a string path like `import \"math.rev\"`", "")
+    }
+
+    fn type_params(&mut self) -> Res<Vec<Ident>> {
+        let mut out = vec![];
+        if !self.eat("[") {
+            return Ok(out);
+        }
+        while !self.is("]") {
+            out.push(self.ident("a type parameter name")?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("]", "after the type parameters")?;
+        Ok(out)
+    }
+
     fn func(&mut self) -> Res<Func> {
         let is_extern = self.eat("extern");
         if is_extern {
@@ -131,6 +164,7 @@ impl Parser {
             self.bump();
         }
         let name = self.ident("a function name")?;
+        let type_params = self.type_params()?;
         self.expect("(", "after the function name")?;
         let mut params = vec![];
         while !self.is(")") {
@@ -151,18 +185,19 @@ impl Parser {
         self.expect(")", "after the parameters")?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = if is_extern { vec![] } else { self.block()? };
-        Ok(Func { is_extern, name, params, ret, body, end: self.prev() })
+        Ok(Func { is_extern, name, type_params, params, ret, body, end: self.prev() })
     }
 
     fn structure(&mut self) -> Res<Struct> {
         self.bump();
         let name = self.ident("a struct name")?;
+        let type_params = self.type_params()?;
         self.expect("{", "after the struct name")?;
         let mut fields = vec![];
         loop {
             self.skip_newlines();
             if self.eat("}") {
-                return Ok(Struct { name, fields });
+                return Ok(Struct { name, type_params, fields });
             }
             let f = self.ident("a field name")?;
             self.expect(":", "and a type after the field name")?;
@@ -176,12 +211,13 @@ impl Parser {
     fn enumeration(&mut self) -> Res<Enum> {
         self.bump();
         let name = self.ident("an enum name")?;
+        let type_params = self.type_params()?;
         self.expect("{", "after the enum name")?;
         let mut variants = vec![];
         loop {
             self.skip_newlines();
             if self.eat("}") {
-                return Ok(Enum { name, variants });
+                return Ok(Enum { name, type_params, variants });
             }
             let v = self.ident("a variant name")?;
             let mut fields = vec![];
@@ -259,9 +295,15 @@ impl Parser {
         }
         let name = self.ident("a type")?;
         if self.eat("[") {
-            let inner = self.nested(|p| p.ty())?;
+            let mut args = vec![];
+            while !self.is("]") {
+                args.push(self.nested(|p| p.ty())?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
             self.expect("]", "after the type inside")?;
-            return Ok(Type::Of(name, Box::new(inner)));
+            return Ok(Type::Of(name, args));
         }
         Ok(Type::Name(name))
     }
@@ -461,7 +503,7 @@ impl Parser {
                 if self.is("(") {
                     let mut args = vec![Arg { name: None, is_mut: false, expr: e }];
                     self.args(&mut args)?;
-                    ExprKind::Call { name, args, method: true }
+                    ExprKind::Call { name, type_args: vec![], args, method: true }
                 } else {
                     ExprKind::Field(Box::new(e), name)
                 }
@@ -496,6 +538,19 @@ impl Parser {
         self.expect(")", "after the arguments")
     }
 
+    fn try_type_args(&mut self) -> Res<Vec<Type>> {
+        self.bump();
+        let mut out = vec![];
+        while !self.is("]") {
+            out.push(self.nested(|p| p.ty())?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("]", "after type arguments")?;
+        Ok(out)
+    }
+
     fn atom(&mut self) -> Res<Expr> {
         let span = self.span();
         let kind = match self.tok().clone() {
@@ -515,11 +570,31 @@ impl Parser {
             }
             Tok::Ident(name) => {
                 self.bump();
+                if self.is("[") {
+                    let saved = self.i;
+                    let saved_diags = self.diags.len();
+                    if let Ok(type_args) = self.try_type_args() {
+                        if self.is("(") {
+                            let mut args = vec![];
+                            self.args(&mut args)?;
+                            let name = Ident { name, span };
+                            return Ok(Expr {
+                                kind: ExprKind::Call { name, type_args, args, method: false },
+                                span: span.to(self.prev()),
+                            });
+                        }
+                    }
+                    self.i = saved;
+                    self.diags.truncate(saved_diags);
+                }
                 if self.is("(") {
                     let mut args = vec![];
                     self.args(&mut args)?;
                     let name = Ident { name, span };
-                    return Ok(Expr { kind: ExprKind::Call { name, args, method: false }, span: span.to(self.prev()) });
+                    return Ok(Expr {
+                        kind: ExprKind::Call { name, type_args: vec![], args, method: false },
+                        span: span.to(self.prev()),
+                    });
                 }
                 return Ok(Expr { kind: ExprKind::Name(name), span });
             }

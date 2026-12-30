@@ -1,0 +1,30 @@
+struct Pair[A, B] {
+    first: A
+    second: B
+}
+
+fn id[T](own x: T) -> T {
+    return x
+}
+
+fn swap[T](mut a: T, mut b: T) {
+    let tmp = clone(a)
+    a = clone(b)
+    b = tmp
+}
+
+fn main() {
+    let p = Pair(first: 10, second: "hello")
+    let q: Pair[str, int] = Pair[str, int](first: "rev", second: 99)
+    print(p.first, p.second)
+    print(q.first, q.second)
+    print(id(42), id("world"))
+    var x = "alpha"
+    var y = "beta"
+    swap(mut x, mut y)
+    print(x, y)
+}
+# expect: 10 hello
+# expect: rev 99
+# expect: 42 world
+# expect: beta alpha

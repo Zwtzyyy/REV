@@ -2,7 +2,7 @@
 
 use crate::diag::Span;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Ident {
     pub name: String,
     pub span: Span,
@@ -10,27 +10,31 @@ pub struct Ident {
 
 #[derive(Default, Debug)]
 pub struct Program {
+    pub imports: Vec<(String, Span)>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Struct {
     pub name: Ident,
+    pub type_params: Vec<Ident>,
     pub fields: Vec<(Ident, Type)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Enum {
     pub name: Ident,
+    pub type_params: Vec<Ident>,
     pub variants: Vec<(Ident, Vec<(Ident, Type)>)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Func {
     pub is_extern: bool,
     pub name: Ident,
+    pub type_params: Vec<Ident>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,
@@ -45,30 +49,30 @@ pub enum Access {
     Own,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Param {
     pub name: Ident,
     pub access: Access,
     pub ty: Type,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Type {
     Name(Ident),
     List(Box<Type>),
-    /// `Option[T]` or `Result[T]`.
-    Of(Ident, Box<Type>),
+    /// `Option[T]`, `Result[T]`, `Box[T]`, `Map[K, V]`.
+    Of(Ident, Vec<Type>),
 }
 
 pub type Block = Vec<Stmt>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum StmtKind {
     Let { var: bool, name: Ident, ty: Option<Type>, init: Expr },
     Assign { target: Expr, op: Option<BinOp>, value: Expr },
@@ -82,31 +86,31 @@ pub enum StmtKind {
     Continue,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Arm {
     pub patterns: Vec<Pattern>,
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Pattern {
     Variant { name: Ident, binds: Vec<Ident> },
     Value(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Iter {
     Range { lo: Expr, hi: Expr, inclusive: bool },
     Each(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(u64),
     Float(f64),
@@ -117,20 +121,20 @@ pub enum ExprKind {
     Field(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
     /// `method` means it was written `args[0].name(...)`.
-    Call { name: Ident, args: Vec<Arg>, method: bool },
+    Call { name: Ident, type_args: Vec<Type>, args: Vec<Arg>, method: bool },
     /// `value?`
     Try(Box<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum StrPiece {
     Lit(String),
     Expr(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Arg {
     pub name: Option<Ident>,
     pub is_mut: bool,

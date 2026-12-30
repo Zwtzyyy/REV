@@ -126,6 +126,23 @@ REV_FN bool rev_str_eq(rev_str a, rev_str b) {
     int64_t al = rev_str_len(a), bl = rev_str_len(b);
     return al == bl && (al == 0 || memcmp(rev_str_ptr(&a), rev_str_ptr(&b), (size_t)al) == 0);
 }
+REV_FN uint64_t rev_hash_u64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+REV_FN uint64_t rev_hash_str(rev_str s) {
+    int64_t n = rev_str_len(s);
+    const unsigned char *p = (const unsigned char *)rev_str_ptr(&s);
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (int64_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 0x100000001B3ULL;
+    }
+    return rev_hash_u64(h);
+}
 /* Appends to `out`, or prints if `out` is NULL. `p` may point into `out`. */
 static __attribute__((unused)) void rev_put(rev_str *out, const char *p, int64_t n) {
     if (n == 0) return;

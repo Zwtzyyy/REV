@@ -3,5 +3,5 @@ fn main() {
     let b = "open  # error: E0001
     let c = 99999999999999999999  # error: E0001
     let d = "{1"  # error: E0001
-    let import = 12abc  # error: E0001 E0001
+    let async = 12abc  # error: E0001 E0001
 }
