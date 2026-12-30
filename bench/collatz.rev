@@ -1,0 +1,17 @@
+fn main() {
+    var best = 0
+    var best_start = 0
+    for start in 1..3000000 {
+        var n = start
+        var steps = 0
+        while n != 1 {
+            if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+            steps += 1
+        }
+        if steps > best {
+            best = steps
+            best_start = start
+        }
+    }
+    print(best_start, best)
+}

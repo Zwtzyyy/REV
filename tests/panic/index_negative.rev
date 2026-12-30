@@ -1,0 +1,4 @@
+fn main() {
+    var xs = [1]
+    xs[-1] = 5  # panic: index -1 is out of range for a list of length 1
+}

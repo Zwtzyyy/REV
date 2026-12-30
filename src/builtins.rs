@@ -1,0 +1,50 @@
+//! Functions implemented in C in the runtime, one line each.
+//!
+//! All parameters are borrowed. The C function receives them by value, then an
+//! out-pointer if the result is an `Option` or `Result` (returning whether it
+//! holds a value), then the line and column for panics.
+//!
+//! A program may define a function with one of these names; its own wins.
+
+use crate::hir::{IntTy, Ty};
+use std::sync::LazyLock;
+
+pub struct Native {
+    pub name: &'static str,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
+    let int = || Ty::Int(IntTy::INT);
+    let float = || Ty::Float(64);
+    let texts = || Ty::List(Box::new(Ty::Str));
+    let option = |t| Ty::Option(Box::new(t));
+    let result = |t| Ty::Result(Box::new(t));
+    let f = |name, params, ret| Native { name, params, ret };
+    vec![
+        // The outside world
+        f("input", vec![Ty::Str], option(Ty::Str)),
+        f("args", vec![], texts()),
+        f("read_file", vec![Ty::Str], result(Ty::Str)),
+        f("write_file", vec![Ty::Str, Ty::Str], result(Ty::Nothing)),
+        f("file_exists", vec![Ty::Str], Ty::Bool),
+        f("clock", vec![], float()),
+        f("random", vec![int(), int()], int()),
+        // Text
+        f("parse_int", vec![Ty::Str], option(int())),
+        f("parse_float", vec![Ty::Str], option(float())),
+        f("split", vec![Ty::Str, Ty::Str], texts()),
+        f("lines", vec![Ty::Str], texts()),
+        f("join", vec![texts(), Ty::Str], Ty::Str),
+        f("trim", vec![Ty::Str], Ty::Str),
+        f("lower", vec![Ty::Str], Ty::Str),
+        f("upper", vec![Ty::Str], Ty::Str),
+        f("replace", vec![Ty::Str, Ty::Str, Ty::Str], Ty::Str),
+        f("slice", vec![Ty::Str, int(), int()], Ty::Str),
+        f("strip_prefix", vec![Ty::Str, Ty::Str], option(Ty::Str)),
+        f("contains", vec![Ty::Str, Ty::Str], Ty::Bool),
+        f("starts_with", vec![Ty::Str, Ty::Str], Ty::Bool),
+        f("ends_with", vec![Ty::Str, Ty::Str], Ty::Bool),
+    ]
+});

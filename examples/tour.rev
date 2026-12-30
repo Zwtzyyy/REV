@@ -1,0 +1,46 @@
+# A short tour of Rev.
+
+struct Player {
+    name: str
+    hp: int
+    items: [str]
+}
+
+# Reads its argument: the caller keeps it.
+fn describe(p: Player) -> str {
+    return "{p.name} has {p.hp} hp and {p.items.len()} items"
+}
+
+# Changes its argument: the call must say `mut` too.
+fn hurt(mut p: Player, amount: int) {
+    p.hp -= amount
+    if p.hp < 0 {
+        p.hp = 0
+    }
+}
+
+# Keeps its argument: the caller gives it up.
+fn retire(own p: Player) -> str {
+    return "Goodbye, " + p.name
+}
+
+fn main() {
+    var ada = Player(name: "Ada", hp: 10, items: ["map", "lamp"])
+    ada.items.push("rope")
+    hurt(mut ada, 3)
+    print(describe(ada))
+
+    for item in ada.items {
+        print(" -", item)
+    }
+
+    var total = 0
+    for i in 1..=10 {
+        if i % 2 == 0 {
+            total += i
+        }
+    }
+    print("total = {total}, half = {float(total) / 2}")
+
+    print(retire(ada))
+}

@@ -1,0 +1,68 @@
+fn show(l: [str]) -> str { return "{l.len()}:" + l.join("|") }
+fn num(s: str) -> str {
+    match parse_int(s) {
+        some(n) { return str(n) }
+        none { return "no" }
+    }
+}
+fn dec(s: str) -> str {
+    match parse_float(s) {
+        some(n) { return str(n) }
+        none { return "no" }
+    }
+}
+fn main() -> Result {
+    # input: first line
+    # input: héllo
+    # input: 
+    print(input("? ").get_or("-"), input("").get_or("-").len(), input("").get_or("-") == "", input("").get_or("end"))
+    # expect: ? first line 6 true end
+    print(show("a,b,,c".split(",")), show("".split(",")), show("ab".split("")), show("aXXb".split("XX")))
+    # expect: 4:a|b||c 1: 1:ab 2:a|b
+    print(show("a\nb\r\n\nc\n".lines()), show("".lines()), show("x".lines()))
+    # expect: 4:a|b||c 0: 1:x
+    print("[" + "  hi \t\n".trim() + "]", "[" + " ".trim() + "]", "MiX".lower(), "MiX é".upper())
+    # expect: [hi] [] mix MIX é
+    print("aaa".replace("a", "bb"), "abc".replace("", "x"), "aaa".replace("aa", ""), "".replace("a", "b") == "")
+    # expect: bbbbbb abc a true
+    print("hello".contains("ell"), "hello".contains(""), "a".contains("ab"), "hello".starts_with("he"), "lo".ends_with("hello"), "hello".ends_with("lo"))
+    # expect: true true false true false true
+    print(num("42"), num(" -7 "), num(""), num("-"), num("9223372036854775807"), num("9223372036854775808"), num("-9223372036854775808"), num("1x"), num("+1"))
+    # expect: 42 -7 no no 9223372036854775807 no -9223372036854775808 no no
+    print(dec("2.5"), dec("1e3"), dec("nan"), dec("."), dec(""), dec("0x10"), dec("7"))
+    # expect: 2.5 1000.0 no no no no 7.0
+
+    var xs = ["a" + "1", "b" + "2", "c" + "3"]
+    let b = xs.remove(1)
+    xs.remove(xs.len() - 1)
+    print(b, show(xs))
+    # expect: b2 1:a1
+
+    write_file("né w.txt", "one\ntwo é\n")?
+    let back = read_file("né w.txt")?
+    print(back.lines().len(), back == "one\ntwo é\n")
+    # expect: 2 true
+    match read_file("missing.txt") {
+        ok(t) { print(t) }
+        error(m) { print(m.starts_with("cannot open missing.txt")) }
+    }
+    # expect: true
+    match write_file("no/such/dir.txt", "x") {
+        ok { print("wrote?") }
+        error(m) { print("refused") }
+    }
+    # expect: refused
+    print(file_exists("né w.txt"), file_exists("missing.txt"))
+    # expect: true false
+    print("héllo".slice(1, 3), "abc".slice(3, 3) == "", "fix x bug".strip_prefix("x ").get_or("no"), "x fix x".strip_prefix("x ").get_or("no"))
+    # expect: é true no fix x
+    var low = 100
+    var high = 0
+    for i in 0..2000 {
+        let r = random(1, 6)
+        if r < low { low = r }
+        if r > high { high = r }
+    }
+    print(low, high, random(5, 5), clock() <= clock(), args().len())
+    # expect: 1 6 5 true 0
+}

@@ -1,0 +1,21 @@
+fn main() {
+    print(1 + 2 * 3, (1 + 2) * 3, 7 / 2, -7 / 2, -7 % 3, 7 % -3)
+    # expect: 7 9 3 -3 -1 1
+    print(1 | 6 & 3 ^ 1, 1 << 4 + 1, ~5, 0xff, 0b101, 1_000)
+    # expect: 3 32 -6 255 5 1000
+    let a: u8 = 250
+    let b: i8 = -128
+    print(a +% 10, b -% 1, a *% 2, ~a, a >> 3, a << 1)
+    # expect: 4 127 244 5 31 244
+    print(b % -1, -9223372036854775808, 18446744073709551615 == u64(0) -% 1)
+    # expect: 0 -9223372036854775808 true
+    print(9223372036854775807 +% 1, -8 >> 1)
+    # expect: -9223372036854775808 -4
+    let w: u16 = 65535
+    print(w *% w, u64(w) * u64(w))
+    # expect: 1 4294836225
+    print(not true or true, not (true or true), not 1 == 2 and 3 > 2)
+    # expect: true false true
+    print(int(-2.9), u8(255.9), i64(b), f32(0.1), float(3), 2 * 1.5)
+    # expect: -2 255 -128 0.1 3.0 3.0
+}

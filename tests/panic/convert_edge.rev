@@ -1,0 +1,4 @@
+fn main() {
+    let f = 9223372036854775808.0
+    print(int(f))  # panic: this number does not fit in the new type
+}

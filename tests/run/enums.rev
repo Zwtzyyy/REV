@@ -1,0 +1,123 @@
+enum Shape {
+    circle(radius: float)
+    box(w: float, h: float)
+    empty
+}
+enum Light { red, amber, green }
+enum Json {
+    text(value: str)
+    number(value: int)
+    list(items: [Json])
+    pair(name: str, inner: [Json])
+}
+struct Holder { name: str, note: Option[str], light: Light }
+
+fn area(s: Shape) -> float {
+    match s {
+        circle(r) { return 3.0 * r * r }
+        box(w, h) { return w * h }
+        empty { return 0 }
+    }
+}
+fn write(j: Json) -> str {
+    match j {
+        text(t) { return "'{t}'" }
+        number(n) { return str(n) }
+        list(items) {
+            var out: [str] = []
+            for i in items { out.push(write(i)) }
+            return "[" + out.join(", ") + "]"
+        }
+        pair(name, inner) { return "{name}={write(inner[0])}" }
+    }
+}
+fn next(l: Light) -> Light {
+    match l {
+        red { return Light.green }
+        green { return Light.amber }
+        amber { return Light.red }
+    }
+}
+fn take(own j: Json) -> str {
+    match own j {
+        text(t) { return t }
+        pair(name, _) { return name }
+        else { return "other" }
+    }
+}
+fn kind(n: int) -> str {
+    match n {
+        0 { return "zero" }
+        -1, 1 { return "one" }
+        else { return "many" }
+    }
+}
+
+fn main() {
+    print(area(Shape.circle(2.0)), area(Shape.box(2, 3.5)), area(Shape.empty))
+    # expect: 12.0 7.0 0.0
+    let j = Json.list([Json.text("a" + "b"), Json.number(5), Json.pair("k" + "", [Json.list([])])])
+    let k = clone(j)
+    print(write(j), write(k) == write(j))
+    # expect: ['ab', 5, k=[]] true
+    print(take(j), take(Json.pair("p" + "q", [k])), take(Json.text("t" + "u")))
+    # expect: other pq tu
+
+    # A plain variant may be replaced inside its own match.
+    var light = Light.red
+    for i in 0..4 {
+        match light {
+            red { light = Light.green }
+            else { light = next(light) }
+        }
+    }
+    print(light == Light.green, light != Light.red)
+    # expect: true true
+    print(kind(0), kind(-1), kind(7))
+    # expect: zero one many
+
+    var h = Holder(name: "n" + "m", note: some("x" + "y"), light: Light.amber)
+    match h.note {
+        some(t) {
+            h.name = "changed " + t
+            print(h.name)
+        }
+        none { print("no") }
+    }
+    # expect: changed xy
+    h.note = none
+    match h.note {
+        some(t) { print(t) }
+        none { print("none now") }
+    }
+    # expect: none now
+
+    # Break and continue inside match leave the loop, freeing on the way.
+    var seen = 0
+    for w in ["a" + "", "skip" + "", "stop" + "", "z" + ""] {
+        let copy = w + "!"
+        match some(copy) {
+            none { }
+            some(c) {
+                match c {
+                    "skip!" { continue }
+                    "stop!" { break }
+                    else { seen += c.len() }
+                }
+            }
+        }
+    }
+    print(seen)
+    # expect: 2
+    let nested: Option[Option[str]] = some(some("deep" + "!"))
+    match nested {
+        some(inner) {
+            match inner {
+                some(t) { print(t) }
+                none { }
+            }
+        }
+        none { }
+    }
+    # expect: deep!
+}

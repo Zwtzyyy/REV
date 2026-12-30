@@ -1,0 +1,10 @@
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+# A varying argument, so the C compiler cannot specialise for one constant.
+fn main() {
+    var total = 0
+    for i in 0..42 { total += fib(i) }
+    print(total)
+}

@@ -1,0 +1,10 @@
+fn main() {
+    print(0.1 + 0.2, 1.0, 1e100, 1.5e-7, 100000.0, 123456789.0)
+    # expect: 0.30000000000000004 1.0 1e+100 1.5e-07 100000.0 123456789.0
+    let zero = 0.0
+    print(1.0 / zero, -1.0 / zero, zero / zero == zero / zero, sqrt(2.0))
+    # expect: inf -inf false 1.4142135623730951
+    let h: f32 = 16777217.0
+    print(h, float(h) == 16777216.0)
+    # expect: 16777216.0 true
+}

@@ -1,0 +1,4 @@
+fn main() {
+    let z = 0.0
+    print(int(z / z))  # panic: this number does not fit in the new type
+}

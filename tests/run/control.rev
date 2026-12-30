@@ -1,0 +1,52 @@
+fn sign(n: int) -> str {
+    if n < 0 {
+        return "neg"
+    }
+    else if n == 0 { return "zero" } else {
+        return "pos"
+    }
+}
+
+fn first_over(limit: int) -> int {
+    var i = 0
+    while true {
+        i += 7
+        if i > limit { return i }
+    }
+}
+
+fn noisy(b: bool) -> bool {
+    print("called")
+    return b
+}
+
+fn main() {
+    print(sign(-5), sign(0), sign(5), first_over(20))
+    # expect: neg zero pos 21
+    for i in 250..=255 {
+        let b = u8(i)
+        if b == 252 { continue }
+        if b == 254 { break }
+        print(b)
+    }
+    # expect: 250
+    # expect: 251
+    # expect: 253
+    var n = 0
+    let top: u8 = 255
+    for i in 253..=top { n += int(i) }
+    for i in 5..5 { n += 1 }
+    for i in 5..=4 { n += 1 }
+    print(n)
+    # expect: 762
+    if false and noisy(true) { print("no") }
+    if true or noisy(true) { print("yes") }
+    # expect: yes
+    if true and noisy(false) { print("no") }
+    # expect: called
+    let long = 1 +
+        2 +
+        3
+    print(long)
+    # expect: 6
+}

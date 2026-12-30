@@ -1,0 +1,4 @@
+fn main() {
+    var l = [1]
+    l.remove(1)  # panic: index 1 is out of range for a list of length 1
+}

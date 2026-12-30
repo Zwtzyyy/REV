@@ -1,0 +1,20 @@
+fn inc(mut n: int) { n += 1 }
+fn read(n: int) { }
+fn change(n: int) {
+    n = 1  # error: E0304
+}
+fn main() {
+    let a = 1
+    a = 2  # error: E0304
+    a += 2  # error: E0304
+    inc(mut a)  # error: E0304
+    var b = 1
+    inc(b)  # error: E0305
+    inc(mut 5)  # error: E0304
+    read(mut b)  # error: E0305
+    b.inc()
+    let xs = [1]
+    xs.push(2)  # error: E0304
+    xs[0] = 2  # error: E0304
+    for i in 0..3 { i = 1 }  # error: E0304
+}

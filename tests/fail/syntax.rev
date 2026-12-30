@@ -1,0 +1,8 @@
+fn a() {
+    let x 5  # error: E0002
+    let y = 1 < 2 < 3  # error: E0002
+    let z = (1 + )  # error: E0002
+    print(1) print(2)  # error: E0002
+}
+let q = 1  # error: E0002
+fn main() { var u }  # error: E0002

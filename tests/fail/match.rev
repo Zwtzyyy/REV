@@ -1,0 +1,34 @@
+enum E { one(s: str), two, three(a: int, b: int) }
+fn eat(own s: str) { }
+fn fails() -> Result { }
+fn number() -> Option[int] {
+    fails()?  # error: E0115
+    return 5  # error: E0107
+}
+fn plain() {
+    let x = number()?  # error: E0115
+    fails()  # error: E0113
+    let n = none  # error: E0111
+    let i: int = number()  # error: E0107
+    print(number())  # error: E0107
+    let r = 5?  # error: E0109
+}
+fn shapes(e: E) {
+    match e {  # error: E0114
+        one(s) { }
+        one { }  # error: E0114
+        four { }  # error: E0104
+    }
+    match e {
+        three(a) { }  # error: E0112
+        else { }
+    }
+    match 5 {  # error: E0114
+        1 { }
+    }
+    match 1.5 { else { } }  # error: E0107
+    let a = E.one()  # error: E0112
+    let b = E.nine  # error: E0104
+    let c = E(1)  # error: E0112
+}
+fn main() { }

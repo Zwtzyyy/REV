@@ -1,0 +1,4 @@
+fn main() {
+    let n = 256
+    print(u8(n))  # panic: this number does not fit in the new type
+}

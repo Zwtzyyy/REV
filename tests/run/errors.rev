@@ -1,0 +1,94 @@
+struct Trio { a: str, b: str, c: [str] }
+
+fn get(good: bool) -> Result[str] {
+    if good { return ok("go" + "od") }
+    return error("ba" + "d")
+}
+fn maybe(good: bool) -> Option[str] {
+    if good { return some("so" + "me") }
+    return none
+}
+fn at(good: bool) -> Option[int] {
+    if good { return some(0) }
+    return none
+}
+fn check(good: bool) -> Result {
+    if not good { return error("check " + "failed") }
+}
+fn three(a: str, own b: str, c: str) -> str { return a + b + c }
+
+# Every one of these may leave while other values are half way built.
+fn args_(good: bool) -> Result[str] {
+    let kept = "kept" + ""
+    return ok(three("x" + "y", kept + "1", get(good)?))
+}
+fn fields(good: bool) -> Result[Trio] {
+    return ok(Trio(a: "a" + "a", c: ["c" + "c", get(true)?, get(good)?], b: get(good)?))
+}
+fn joined(good: bool) -> Option[str] {
+    var s = "s" + "s"
+    s += "{"p" + "q"}-{maybe(good)?}-{"r" + "s"}" + ("t" + maybe(good)?)
+    return some(s)
+}
+fn indexed(good: bool) -> Option[str] {
+    var l = ["l" + "0"]
+    l[at(good)?] = "new" + "l"
+    l[at(true)?] += l[at(good)?] + "z"
+    return some(l.pop())
+}
+fn looped(good: bool) -> Result[int] {
+    var n = 0
+    for w in [get(true)?, "w" + "w"] {
+        let own_one = w + "!"
+        for v in ["a" + "b"] {
+            while n < 100 and get(good)?.len() > 0 { n += get(good)?.len() }
+        }
+        check(good)?
+    }
+    return ok(n)
+}
+fn passes(good: bool) -> Result {
+    check(good)?
+    match own maybe(good) {
+        some(t) { check(t == "some")? }
+        none { return }
+    }
+}
+fn say(r: Result[str]) -> str {
+    match r {
+        ok(v) { return "ok " + v }
+        error(m) { return "error " + m }
+    }
+}
+fn done(r: Result) -> str {
+    match r {
+        ok { return "ok" }
+        error(m) { return clone(m) }
+    }
+}
+
+fn main() -> Result {
+    for good in [true, false] {
+        print(say(args_(good)))
+        match fields(good) {
+            ok(t) { print(t.a, t.b, t.c.len()) }
+            error(m) { print(m) }
+        }
+        print(joined(good).get_or("nothing" + ""), indexed(good).get_or("no" + "ne"))
+        print(looped(good).get_or(-1), done(passes(good)))
+    }
+    # expect: ok xykept1good
+    # expect: aa good 3
+    # expect: sspq-some-rstsome newlnewlz
+    # expect: 100 ok
+    # expect: error bad
+    # expect: bad
+    # expect: nothing none
+    # expect: -1 check failed
+    let left = get(false)
+    print(left.get_or(get(true)?))
+    # expect: good
+    let n: Option[u8] = some(200)
+    print(n.get_or(1), parse_int("x").get_or(5))
+    # expect: 200 5
+}

@@ -1,0 +1,40 @@
+enum E { one(s: str), two }
+struct H { o: Option[str], n: int }
+fn eat(own s: str) { }
+fn look(e: E) {
+    match e {
+        one(s) { eat(s) }  # error: E0302
+        two { }
+    }
+}
+fn change(mut h: H) {
+    match h.o {
+        some(t) {
+            h.n = 1
+            h.o = none  # error: E0306
+        }
+        none { h.o = some("x") }
+    }
+}
+fn twice() {
+    let o = some("x")
+    match own o {
+        some(t) { eat(t) }
+        none { }
+    }
+    match o { else { } }  # error: E0301
+}
+fn half() {
+    let s = "x"
+    match some(1) {
+        some(n) { eat(s) }
+        none { }
+    }
+    eat(s)  # error: E0301
+}
+fn fallback() {
+    let o = some("x")
+    print(o.get_or("y"))
+    print(o.get_or("y"))  # error: E0301
+}
+fn main() { }

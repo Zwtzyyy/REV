@@ -1,0 +1,9 @@
+fn main() {
+    var words: [str] = []
+    for i in 0..3000000 { words.push("item number {i}") }
+    var total = 0
+    for w in words { total += w.len() }
+    var all = ""
+    for w in words { all += w }
+    print(total, all.len())
+}

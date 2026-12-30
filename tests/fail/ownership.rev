@@ -1,0 +1,87 @@
+struct P { name: str, n: int }
+fn eat(own s: str) { }
+fn both(mut a: [int], b: [int]) { }
+fn edit(mut a: str, b: int) { }
+fn pick(c: bool, own s: str) -> int { return 1 }
+
+fn used_after_move() {
+    let a = "x"
+    let b = a
+    print(a)  # error: E0301
+    print(b)
+}
+fn moved_in_branch(c: bool) {
+    let a = "x"
+    if c { eat(a) }
+    print(a)  # error: E0301
+}
+fn moved_in_loop() {
+    let a = "x"
+    for i in 0..2 {
+        eat(a)  # error: E0301
+    }
+}
+fn moved_by_continue(c: bool) {
+    var a = "x"
+    while c {
+        print(a)  # error: E0301
+        if c {
+            eat(a)
+            continue
+        }
+        a = "y"
+    }
+}
+fn moved_by_and(c: bool) {
+    let a = "x"
+    if c and pick(c, a) == 1 { }
+    print(a)  # error: E0301
+}
+fn moved_twice() {
+    let a = "x"
+    let l = [a, a]  # error: E0301
+}
+fn moved_then_borrowed() {
+    var a = ["x"]
+    let b = a
+    a.push("y")  # error: E0301
+}
+fn borrowed_param(s: str, mut t: str) {
+    eat(s)  # error: E0302
+    let u = t  # error: E0302
+}
+fn returns_borrow(s: str) -> str {
+    return s  # error: E0302
+}
+fn holes(own p: P, own l: [str]) {
+    eat(p.name)  # error: E0302
+    eat(l[0])  # error: E0302
+}
+fn holes_in_temporary() {
+    eat(P(name: "a", n: 1).name)  # error: E0302
+}
+fn aliased() {
+    var a = [1]
+    both(mut a, a)  # error: E0303
+    var g = [[1], [2]]
+    both(mut g[0], g[1])  # error: E0303
+    var p = P(name: "a", n: 1)
+    edit(mut p.name, p.n)
+}
+fn loops() {
+    var a = [[1]]
+    for x in a {
+        a.push([2])  # error: E0306
+        a = []  # error: E0306
+        a[0][0] = 1  # error: E0306
+        both(mut a[0], [1])  # error: E0306
+    }
+    for x in a {
+        let b = a  # error: E0306
+        break
+    }
+}
+fn loop_variable(l: [str]) {
+    for s in l { eat(s) }  # error: E0302
+}
+fn main() { }

@@ -1,0 +1,23 @@
+fn make(n: int, seed: float) -> [float] {
+    var m: [float] = []
+    for i in 0..n {
+        for j in 0..n { m.push(seed * float(i - j) * float(i + j)) }
+    }
+    return m
+}
+fn multiply(a: [float], b: [float], n: int) -> [float] {
+    var c: [float] = []
+    for i in 0..n * n { c.push(0.0) }
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n { c[i * n + j] += x * b[k * n + j] }
+        }
+    }
+    return c
+}
+fn main() {
+    let n = 1000
+    let c = multiply(make(n, 0.001), make(n, 0.002), n)
+    print(int(c[n * n / 2 + n / 2]))
+}

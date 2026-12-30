@@ -1,0 +1,25 @@
+struct P { x: int }
+fn half(n: int) -> int {
+    if n > 1 { return n / 2 }
+}  # error: E0105
+fn nothing() { }
+fn main() {
+    let a: int = 1.5  # error: E0107
+    let b = 1 + "x"  # error: E0107
+    let c: u8 = 256  # error: E0110
+    let d: u8 = -1  # error: E0110
+    let e = []  # error: E0111
+    let f = nothing()  # error: E0107
+    let g = P(y: 1)  # error: E0104
+    let h = P()  # error: E0112
+    let i = prnt(1)  # error: E0104
+    let a = 2  # error: E0102
+    if 1 { }  # error: E0107
+    let j = true + false  # error: E0109
+    let k = u8(1) + u16(1)  # error: E0107
+    1 + 1  # error: E0106
+    break  # error: E0108
+    print([1])  # error: E0107
+    half(1, 2)  # error: E0112
+    return 1  # error: E0105
+}

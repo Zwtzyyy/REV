@@ -1,0 +1,38 @@
+struct Vec2 { x: float, y: float }
+struct Line { a: Vec2, b: Vec2 }
+
+fn flip(mut v: Vec2) {
+    let t = v.x
+    v.x = v.y
+    v.y = t
+}
+fn swap(mut a: int, mut b: int) {
+    let t = a
+    a = b
+    b = t
+}
+fn bump(mut n: int) -> int {
+    n += 1
+    return n
+}
+
+fn main() {
+    var l = Line(a: Vec2(x: 1.0, y: 2.0), b: Vec2(x: 3, y: 4))
+    let old = l
+    flip(mut l.a)
+    print(l.a.x, old.a.x, l.b.y)
+    # expect: 2.0 1.0 4.0
+    var a = 1
+    var b = 2
+    swap(mut a, mut b)
+    print(a, b)
+    # expect: 2 1
+    # Left to right, even when an operand changes the variable.
+    print(a + bump(mut a) + a * bump(mut a))
+    # expect: 17
+    var ps = [Vec2(x: 0.5, y: 1.5)]
+    flip(mut ps[0])
+    ps[0].x *= 2
+    print(ps[0].x, ps[0].y)
+    # expect: 3.0 0.5
+}

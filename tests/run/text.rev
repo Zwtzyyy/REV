@@ -1,0 +1,25 @@
+fn shout(s: str) -> str {
+    return s + "!"
+}
+
+fn main() {
+    let name = "Rev"
+    print("Hi {name}, {1 + 1} {{braces}} \"q\" {shout("in {name}")} é", len("é"))
+    # expect: Hi Rev, 2 {braces} "q" in Rev! é 2
+    var s = ""
+    for i in 0..5 { s += str(i) }
+    s += s
+    s += "{s.len()}"
+    print(s, s == "012340123410", s != "x", "" == "")
+    # expect: 012340123410 true true true
+    var parts = ["a", "b"]
+    parts[0] += parts[1]
+    parts[1] = parts[0] + parts[0]
+    print(parts[0], parts[1])
+    # expect: ab abab
+    print()
+    # expect: 
+    let a = "x"
+    print(a + a + shout(a + a), str(true), str("s") + str(2.5))
+    # expect: xxxx! true s2.5
+}

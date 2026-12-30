@@ -1,0 +1,565 @@
+/* Rev runtime. Included at the top of every generated C file.
+ * With REV_CHECKED, freed memory is overwritten and leaks are reported. */
+#include <errno.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+#define REV_COLD __attribute__((cold, noinline, noreturn, unused))
+#define REV_FN static inline __attribute__((unused))
+#define REV_UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+/* cap == 0: not owned (literal or empty).
+ * cap > 0: heap-allocated (ptr, len, cap).
+ * cap < 0 (tag & 0x80): SSO inline string, len = tag & 0x1F (1..=23), bytes in buf. */
+typedef union {
+    struct {
+        char *ptr;
+        int64_t len, cap;
+    };
+    struct {
+        char buf[23];
+        uint8_t tag;
+    };
+} rev_str;
+
+REV_FN int64_t rev_str_len(rev_str s) {
+    return s.cap < 0 ? (int64_t)(s.tag & 0x1Fu) : s.len;
+}
+REV_FN const char *rev_str_ptr(const rev_str *s) {
+    return s->cap < 0 ? s->buf : s->ptr;
+}
+REV_FN char *rev_str_mptr(rev_str *s) {
+    return s->cap < 0 ? s->buf : s->ptr;
+}
+
+typedef struct L_rev_str {
+    rev_str *ptr;
+    int64_t len, cap;
+} L_rev_str;
+
+static const char rev_file[];
+
+/* ---- panics ---- */
+
+REV_COLD static void rev_panic(const char *msg, int line, int col) {
+    fflush(stdout);
+    fprintf(stderr, "panic: %s\n  --> %s:%d:%d\n", msg, rev_file, line, col);
+    exit(101);
+}
+REV_COLD static void rev_panic_index(int64_t i, int64_t len, int line, int col) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "index %" PRId64 " is out of range for a list of length %" PRId64, i, len);
+    rev_panic(buf, line, col);
+}
+REV_COLD static void rev_panic_memory(void) {
+    fflush(stdout);
+    fputs("panic: out of memory\n", stderr);
+    exit(101);
+}
+REV_FN void rev_index(int64_t i, int64_t len, int line, int col) {
+    if (REV_UNLIKELY((uint64_t)i >= (uint64_t)len)) rev_panic_index(i, len, line, col);
+}
+
+/* ---- memory ---- */
+
+#ifdef REV_CHECKED
+static int64_t rev_live;
+#endif
+
+REV_FN void *rev_alloc(int64_t count, size_t size) {
+    size_t bytes;
+    if (__builtin_mul_overflow((uint64_t)count, size, &bytes) || bytes > INT64_MAX) rev_panic_memory();
+    void *p = malloc(bytes ? bytes : 1);
+    if (!p) rev_panic_memory();
+#ifdef REV_CHECKED
+    memset(p, 0xCD, bytes);
+    rev_live++;
+#endif
+    return p;
+}
+REV_FN void rev_free(void *p, int64_t count, size_t size) {
+#ifdef REV_CHECKED
+    memset(p, 0xDD, (size_t)count * size);
+    rev_live--;
+#endif
+    (void)count, (void)size;
+    free(p);
+}
+/* Moves `len` items into a larger block. */
+REV_FN void *rev_grow(void *old, int64_t len, int64_t old_cap, int64_t new_cap, size_t size) {
+#ifndef REV_CHECKED
+    size_t bytes;
+    if (__builtin_mul_overflow((uint64_t)new_cap, size, &bytes) || bytes > INT64_MAX) rev_panic_memory();
+    void *p = realloc(old_cap ? old : NULL, bytes ? bytes : 1);
+    if (!p) rev_panic_memory();
+    (void)len;
+#else
+    void *p = rev_alloc(new_cap, size);
+    if (len) memcpy(p, old, (size_t)len * size);
+    if (old_cap) rev_free(old, old_cap, size);
+#endif
+    return p;
+}
+
+/* ---- text ---- */
+
+REV_FN void rev_drop_str(rev_str *s) {
+    if (s->cap > 0) rev_free(s->ptr, s->cap, 1);
+}
+REV_FN rev_str rev_clone_str(const rev_str *s) {
+    if (s->cap <= 0) return *s;
+    rev_str r = {rev_alloc(s->len, 1), s->len, s->len ? s->len : 1};
+    if (s->len) memcpy(r.ptr, s->ptr, (size_t)s->len);
+    return r;
+}
+REV_FN bool rev_str_eq(rev_str a, rev_str b) {
+    int64_t al = rev_str_len(a), bl = rev_str_len(b);
+    return al == bl && (al == 0 || memcmp(rev_str_ptr(&a), rev_str_ptr(&b), (size_t)al) == 0);
+}
+/* Appends to `out`, or prints if `out` is NULL. `p` may point into `out`. */
+static __attribute__((unused)) void rev_put(rev_str *out, const char *p, int64_t n) {
+    if (n == 0) return;
+    if (!out) {
+        fwrite(p, 1, (size_t)n, stdout);
+        return;
+    }
+    int64_t olen = rev_str_len(*out), need;
+    if (__builtin_add_overflow(olen, n, &need) || need > INT64_MAX / 2) rev_panic_memory();
+    if (out->cap <= 0 && need <= 23) {
+        if (out->cap == 0 && olen > 0) {
+            char tmp[23];
+            memcpy(tmp, out->ptr, (size_t)olen);
+            memcpy(out->buf, tmp, (size_t)olen);
+        }
+        memcpy(out->buf + olen, p, (size_t)n);
+        out->tag = (uint8_t)(0x80u | (unsigned)need);
+        return;
+    }
+    if (out->cap > 0 && need <= out->cap) {
+        memcpy(out->ptr + olen, p, (size_t)n);
+        out->len = need;
+        return;
+    }
+    int64_t cap = need < 32 ? 32 : (out->cap > 0 && out->cap <= INT64_MAX / 2 && out->cap * 2 >= need ? out->cap * 2 : need);
+    if (out->cap > 0) {
+        bool self = (p >= out->ptr && p < out->ptr + olen);
+        int64_t off = self ? (int64_t)(p - out->ptr) : 0;
+        char *fresh = (char *)rev_grow(out->ptr, olen, out->cap, cap, 1);
+        memcpy(fresh + olen, self ? fresh + off : p, (size_t)n);
+        out->ptr = fresh;
+        out->len = need;
+        out->cap = cap;
+    } else {
+        const char *optr = rev_str_ptr(out);
+        bool self = (olen > 0 && p >= optr && p < optr + olen);
+        int64_t off = self ? (int64_t)(p - optr) : 0;
+        char *fresh = (char *)rev_alloc(cap, 1);
+        if (olen) memcpy(fresh, optr, (size_t)olen);
+        memcpy(fresh + olen, self ? fresh + off : p, (size_t)n);
+        out->ptr = fresh;
+        out->len = need;
+        out->cap = cap;
+    }
+}
+REV_FN void rev_put_str(rev_str *out, rev_str s) { rev_put(out, rev_str_ptr(&s), rev_str_len(s)); }
+REV_FN void rev_put_bool(rev_str *out, bool b) { b ? rev_put(out, "true", 4) : rev_put(out, "false", 5); }
+static __attribute__((unused)) void rev_put_u64(rev_str *out, uint64_t v) {
+    char buf[20];
+    int i = 20;
+    do buf[--i] = (char)('0' + v % 10);
+    while (v /= 10);
+    rev_put(out, buf + i, 20 - i);
+}
+REV_FN void rev_put_i64(rev_str *out, int64_t v) {
+    if (v < 0) rev_put(out, "-", 1);
+    rev_put_u64(out, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
+}
+/* The shortest text that reads back as the same number. */
+static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool is32) {
+    if (isnan(v)) {
+        rev_put(out, "nan", 3);
+        return;
+    }
+    if (isinf(v)) {
+        v < 0 ? rev_put(out, "-inf", 4) : rev_put(out, "inf", 3);
+        return;
+    }
+    char buf[40];
+    int n = 0;
+    for (int digits = is32 ? 6 : 15; digits <= 17; digits++) {
+        n = snprintf(buf, sizeof buf, "%.*g", digits, v);
+        if (is32 ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
+    }
+    rev_put(out, buf, n);
+    if (!strpbrk(buf, ".e")) rev_put(out, ".0", 2);
+}
+
+/* ---- the outside world (see src/builtins.rs) ----
+ * Functions taking `out` return whether it holds a value. For files, `out`
+ * holds the error message instead when they return false. */
+
+#ifdef _WIN32
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
+__declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
+__declspec(dllimport) wchar_t **__stdcall CommandLineToArgvW(const wchar_t *, int *);
+__declspec(dllimport) unsigned __stdcall GetConsoleCP(void);
+__declspec(dllimport) unsigned __stdcall GetConsoleOutputCP(void);
+__declspec(dllimport) int __stdcall SetConsoleCP(unsigned);
+__declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned);
+static unsigned rev_old_in, rev_old_out;
+static void rev_restore_console(void) {
+    if (rev_old_in) SetConsoleCP(rev_old_in);
+    if (rev_old_out) SetConsoleOutputCP(rev_old_out);
+}
+#endif
+static int rev_argc;
+static char **rev_argv;
+
+#define REV_API static __attribute__((unused))
+
+REV_FN rev_str rev_copy(const char *p, int64_t n) {
+    rev_str r = {0};
+    rev_put(&r, p, n);
+    return r;
+}
+REV_API void rev_add_str(L_rev_str *l, rev_str s) {
+    if (l->len == l->cap) {
+        int64_t cap = l->cap ? l->cap * 2 : 4;
+        l->ptr = rev_grow(l->ptr, l->len, l->cap, cap, sizeof s);
+        l->cap = cap;
+    }
+    l->ptr[l->len++] = s;
+}
+REV_API bool rev_is_utf8(const unsigned char *p, int64_t n) {
+    for (int64_t i = 0; i < n;) {
+        unsigned c = p[i];
+        int more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : -1;
+        if (more < 0 || more >= n - i) return false;
+        for (int k = 1; k <= more; k++)
+            if ((p[i + k] & 0xC0) != 0x80) return false;
+        if (more > 1) { /* overlong, surrogate or too large */
+            unsigned d = p[i + 1];
+            if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F)) return false;
+        }
+        i += more + 1;
+    }
+    return true;
+}
+REV_API bool rev_input(rev_str prompt, rev_str *out, int line, int col) {
+    rev_put_str(NULL, prompt);
+    fflush(stdout);
+    int c = getc(stdin);
+    if (c == EOF) return false;
+    for (; c != EOF && c != '\n'; c = getc(stdin)) {
+        char ch = (char)c;
+        rev_put(out, &ch, 1);
+    }
+    int64_t olen = rev_str_len(*out);
+    if (olen && rev_str_ptr(out)[olen - 1] == '\r') {
+        if (out->cap < 0) out->tag = (uint8_t)(0x80u | (unsigned)(olen - 1));
+        else out->len--;
+        olen--;
+    }
+    char *op = rev_str_mptr(out);
+    if (!rev_is_utf8((unsigned char *)op, olen))
+        for (int64_t i = 0; i < olen; i++)
+            if (op[i] & 0x80) op[i] = '?';
+    return true;
+}
+REV_API L_rev_str rev_args(int line, int col) {
+    L_rev_str r = {0};
+#ifdef _WIN32
+    int n = 0;
+    wchar_t **list = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 1; list && i < n; i++) {
+        int len = WideCharToMultiByte(65001, 0, list[i], -1, NULL, 0, NULL, NULL);
+        char *p = malloc(len > 0 ? (size_t)len : 1);
+        if (!p) rev_panic_memory();
+        WideCharToMultiByte(65001, 0, list[i], -1, p, len, NULL, NULL);
+        rev_add_str(&r, rev_copy(p, len > 0 ? len - 1 : 0));
+        free(p);
+    }
+#else
+    for (int i = 1; i < rev_argc; i++) {
+        int64_t n = (int64_t)strlen(rev_argv[i]);
+        rev_add_str(&r, rev_is_utf8((unsigned char *)rev_argv[i], n) ? rev_copy(rev_argv[i], n) : rev_copy("?", 1));
+    }
+#endif
+    return r;
+}
+REV_API bool rev_file_error(rev_str *out, const char *doing, rev_str path, const char *why) {
+    rev_drop_str(out);
+    *out = (rev_str){0};
+    rev_put(out, doing, (int64_t)strlen(doing));
+    rev_put_str(out, path);
+    rev_put(out, ": ", 2);
+    rev_put(out, why, (int64_t)strlen(why));
+    return false;
+}
+REV_API FILE *rev_open(rev_str path, bool write) {
+    int64_t plen = rev_str_len(path);
+    const char *pptr = rev_str_ptr(&path);
+    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) {
+        errno = ENOENT;
+        return NULL;
+    }
+    char *name = malloc((size_t)plen + 1);
+    if (!name) rev_panic_memory();
+    memcpy(name, pptr, (size_t)plen);
+    name[plen] = 0;
+#ifdef _WIN32
+    wchar_t *wide = malloc(((size_t)plen + 1) * sizeof *wide);
+    if (!wide) rev_panic_memory();
+    MultiByteToWideChar(65001, 0, name, -1, wide, (int)plen + 1);
+    FILE *f = _wfopen(wide, write ? L"wb" : L"rb");
+    free(wide);
+#else
+    FILE *f = fopen(name, write ? "wb" : "rb");
+#endif
+    int why = errno;
+    free(name);
+    errno = why;
+    return f;
+}
+REV_API bool rev_read_file(rev_str path, rev_str *out, int line, int col) {
+    FILE *f = rev_open(path, false);
+    if (!f) return rev_file_error(out, "cannot open ", path, strerror(errno));
+    char buf[16384];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) rev_put(out, buf, (int64_t)n);
+    int why = ferror(f) ? errno : 0;
+    fclose(f);
+    if (why) return rev_file_error(out, "cannot read ", path, strerror(why));
+    if (!rev_is_utf8((unsigned char *)rev_str_ptr(out), rev_str_len(*out))) return rev_file_error(out, "cannot read ", path, "it is not UTF-8 text");
+    return true;
+}
+REV_API bool rev_write_file(rev_str path, rev_str text, rev_str *out, int line, int col) {
+    FILE *f = rev_open(path, true);
+    if (!f) return rev_file_error(out, "cannot open ", path, strerror(errno));
+    int64_t tlen = rev_str_len(text);
+    bool ok = tlen == 0 || fwrite(rev_str_ptr(&text), 1, (size_t)tlen, f) == (size_t)tlen;
+    int why = errno;
+    if (fclose(f) != 0 && ok) ok = false, why = errno;
+    return ok || rev_file_error(out, "cannot write ", path, strerror(why));
+}
+/* True unless the system says there is no such file. */
+REV_API bool rev_file_exists(rev_str path, int line, int col) {
+    FILE *f = rev_open(path, false);
+    if (f) fclose(f);
+    return f || errno != ENOENT;
+}
+/* Seconds since some fixed moment. */
+REV_API double rev_clock(int line, int col) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+/* From lo to hi, both included. Not for secrets. */
+REV_API int64_t rev_random(int64_t lo, int64_t hi, int line, int col) {
+    static uint64_t state;
+    if (lo > hi) rev_panic("random needs its first number to be the smaller one", line, col);
+    if (!state) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        state = ((uint64_t)t.tv_sec << 30 ^ (uint64_t)t.tv_nsec ^ (uint64_t)(uintptr_t)&t) | 1;
+    }
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1, x, limit = span ? UINT64_MAX - UINT64_MAX % span : UINT64_MAX;
+    do {
+        x = state += 0x9E3779B97F4A7C15u;
+        x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9u;
+        x = (x ^ x >> 27) * 0x94D049BB133111EBu;
+        x ^= x >> 31;
+    } while (span && x >= limit);
+    return (int64_t)((uint64_t)lo + (span ? x % span : x));
+}
+
+REV_FN bool rev_blank(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+/* A view into `s`; only for use inside the runtime. */
+REV_API rev_str rev_view_trim(rev_str s) {
+    const char *p = rev_str_ptr(&s);
+    int64_t n = rev_str_len(s);
+    while (n && rev_blank(p[0])) p++, n--;
+    while (n && rev_blank(p[n - 1])) n--;
+    return (rev_str){(char *)p, n, 0};
+}
+REV_API int64_t rev_find(rev_str s, rev_str what, int64_t from) {
+    int64_t sl = rev_str_len(s), wl = rev_str_len(what);
+    const char *sp = rev_str_ptr(&s), *wp = rev_str_ptr(&what);
+    if (!wl) return -1;
+    while (from <= sl - wl) {
+        char *p = memchr(sp + from, wp[0], (size_t)(sl - wl - from + 1));
+        if (!p) return -1;
+        if (memcmp(p, wp, (size_t)wl) == 0) return p - sp;
+        from = p - sp + 1;
+    }
+    return -1;
+}
+REV_API bool rev_parse_int(rev_str s, int64_t *out, int line, int col) {
+    s = rev_view_trim(s);
+    bool neg = s.len && s.ptr[0] == '-';
+    int64_t v = 0;
+    if (s.len == neg) return false;
+    for (int64_t i = neg; i < s.len; i++) {
+        int d = s.ptr[i] - '0';
+        if (d < 0 || d > 9 || __builtin_mul_overflow(v, 10, &v) || __builtin_sub_overflow(v, d, &v)) return false;
+    }
+    if (!neg && v == INT64_MIN) return false;
+    *out = neg ? v : -v;
+    return true;
+}
+REV_API bool rev_parse_float(rev_str s, double *out, int line, int col) {
+    s = rev_view_trim(s);
+    char buf[512];
+    if (!s.len || s.len >= (int64_t)sizeof buf) return false;
+    for (int64_t i = 0; i < s.len; i++)
+        if (!memchr("0123456789+-.eE", s.ptr[i], 15)) return false;
+    memcpy(buf, s.ptr, (size_t)s.len);
+    buf[s.len] = 0;
+    char *end;
+    *out = strtod(buf, &end);
+    return end == buf + s.len;
+}
+/* An empty separator does not split. */
+REV_API L_rev_str rev_split(rev_str s, rev_str sep, int line, int col) {
+    L_rev_str r = {0};
+    int64_t at = 0, next, sl = rev_str_len(s), sepl = rev_str_len(sep);
+    const char *sp = rev_str_ptr(&s);
+    while ((next = rev_find(s, sep, at)) >= 0) {
+        rev_add_str(&r, rev_copy(sp + at, next - at));
+        at = next + sepl;
+    }
+    rev_add_str(&r, rev_copy(sp ? sp + at : sp, sl - at));
+    return r;
+}
+REV_API L_rev_str rev_lines(rev_str s, int line, int col) {
+    L_rev_str r = {0};
+    int64_t sl = rev_str_len(s);
+    const char *sp = rev_str_ptr(&s);
+    for (int64_t at = 0; at < sl;) {
+        int64_t next = rev_find(s, (rev_str){(char *)"\n", 1, 0}, at), end = next < 0 ? sl : next;
+        rev_add_str(&r, rev_copy(sp + at, end - at - (end > at && next >= 0 && sp[end - 1] == '\r')));
+        at = end + 1;
+    }
+    return r;
+}
+REV_API rev_str rev_join(L_rev_str l, rev_str sep, int line, int col) {
+    rev_str r = {0};
+    for (int64_t i = 0; i < l.len; i++) {
+        if (i) rev_put_str(&r, sep);
+        rev_put_str(&r, l.ptr[i]);
+    }
+    return r;
+}
+REV_API rev_str rev_trim(rev_str s, int line, int col) {
+    s = rev_view_trim(s);
+    return rev_copy(s.ptr, s.len);
+}
+/* Letters outside a-z and A-Z are left alone. */
+REV_API rev_str rev_lower(rev_str s, int line, int col) {
+    int64_t sl = rev_str_len(s);
+    rev_str r = rev_copy(rev_str_ptr(&s), sl);
+    char *rp = rev_str_mptr(&r);
+    for (int64_t i = 0; i < sl; i++)
+        if (rp[i] >= 'A' && rp[i] <= 'Z') rp[i] += 32;
+    return r;
+}
+REV_API rev_str rev_upper(rev_str s, int line, int col) {
+    int64_t sl = rev_str_len(s);
+    rev_str r = rev_copy(rev_str_ptr(&s), sl);
+    char *rp = rev_str_mptr(&r);
+    for (int64_t i = 0; i < sl; i++)
+        if (rp[i] >= 'a' && rp[i] <= 'z') rp[i] -= 32;
+    return r;
+}
+REV_API rev_str rev_replace(rev_str s, rev_str old, rev_str with, int line, int col) {
+    rev_str r = {0};
+    int64_t at = 0, next, sl = rev_str_len(s), ol = rev_str_len(old);
+    const char *sp = rev_str_ptr(&s);
+    while ((next = rev_find(s, old, at)) >= 0) {
+        rev_put(&r, sp + at, next - at);
+        rev_put_str(&r, with);
+        at = next + ol;
+    }
+    if (sl > at) rev_put(&r, sp + at, sl - at);
+    return r;
+}
+/* Bytes from..to, which must not cut a character in half. */
+REV_API rev_str rev_slice(rev_str s, int64_t from, int64_t to, int line, int col) {
+    int64_t sl = rev_str_len(s);
+    const char *sp = rev_str_ptr(&s);
+    if (from < 0 || to > sl || from > to) {
+        char buf[160];
+        snprintf(buf, sizeof buf, "slice %" PRId64 " to %" PRId64 " does not fit text of length %" PRId64, from, to, sl);
+        rev_panic(buf, line, col);
+    }
+    if ((from < sl && (sp[from] & 0xC0) == 0x80) || (to < sl && (sp[to] & 0xC0) == 0x80))
+        rev_panic("this slice cuts a character in half", line, col);
+    return from == to ? (rev_str){0} : rev_copy(sp + from, to - from);
+}
+REV_API bool rev_contains(rev_str s, rev_str what, int line, int col) { return !rev_str_len(what) || rev_find(s, what, 0) >= 0; }
+REV_API bool rev_starts_with(rev_str s, rev_str what, int line, int col) {
+    int64_t sl = rev_str_len(s), wl = rev_str_len(what);
+    return wl <= sl && (!wl || memcmp(rev_str_ptr(&s), rev_str_ptr(&what), (size_t)wl) == 0);
+}
+REV_API bool rev_ends_with(rev_str s, rev_str what, int line, int col) {
+    int64_t sl = rev_str_len(s), wl = rev_str_len(what);
+    return wl <= sl && (!wl || memcmp(rev_str_ptr(&s) + sl - wl, rev_str_ptr(&what), (size_t)wl) == 0);
+}
+REV_API bool rev_strip_prefix(rev_str s, rev_str what, rev_str *out, int line, int col) {
+    if (!rev_starts_with(s, what, line, col)) return false;
+    int64_t sl = rev_str_len(s), wl = rev_str_len(what);
+    if (sl > wl) *out = rev_copy(rev_str_ptr(&s) + wl, sl - wl);
+    return true;
+}
+
+/* ---- start and end ---- */
+
+static void rev_start(int argc, char **argv) {
+    rev_argc = argc;
+    rev_argv = argv;
+#ifdef _WIN32
+    /* Show and read UTF-8 in the console, and put it back afterwards. */
+    _setmode(_fileno(stdin), _O_BINARY);
+    rev_old_in = GetConsoleCP();
+    rev_old_out = GetConsoleOutputCP();
+    SetConsoleCP(65001);
+    SetConsoleOutputCP(65001);
+    atexit(rev_restore_console);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
+}
+static int rev_finish(void) {
+    if (fflush(stdout) != 0) return 1;
+#ifdef REV_CHECKED
+    if (rev_live != 0) {
+        fprintf(stderr, "leak: %" PRId64 " allocation(s) not freed\n", rev_live);
+        return 102;
+    }
+#endif
+    return 0;
+}
+
+/* `main` returned an error. */
+static __attribute__((unused)) int rev_failed(rev_str why) {
+    fflush(stdout);
+    fputs("error: ", stderr);
+    fwrite(rev_str_ptr(&why), 1, (size_t)rev_str_len(why), stderr);
+    fputs("\n", stderr);
+    rev_drop_str(&why);
+    int code = rev_finish();
+    return code ? code : 1;
+}
+
+/* ---- generated program ---- */

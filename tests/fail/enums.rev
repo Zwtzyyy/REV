@@ -1,0 +1,4 @@
+enum Bad { more(inner: Option[Bad]) }  # error: E0103
+enum None_ { }  # error: E0112
+struct Twice { a: int, a: int }  # error: E0102
+fn main() { }

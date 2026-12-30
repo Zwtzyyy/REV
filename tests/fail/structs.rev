@@ -1,0 +1,6 @@
+struct A { b: B }
+struct B { a: A }  # error: E0103
+struct C { c: [C] }
+struct int { }  # error: E0102
+struct D { x: Nope }  # error: E0104
+fn main() { }

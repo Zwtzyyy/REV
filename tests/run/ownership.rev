@@ -1,0 +1,104 @@
+struct Item { name: str, tags: [str] }
+struct Pair { a: [int], b: [int] }
+struct Tree { value: int, kids: [Tree] }
+
+fn grow(mut to: [int], from: [int]) {
+    for x in from { to.push(x) }
+}
+fn keep(own s: str) -> str { return s }
+fn eat(own s: str) { }
+fn two(a: str, b: str) -> bool { return a == b }
+fn last(mut xs: [int]) -> int {
+    xs.push(9)
+    return xs.pop() + xs.pop()
+}
+fn sum(t: Tree) -> int {
+    var n = t.value
+    for k in t.kids { n += sum(k) }
+    return n
+}
+fn find(items: [Item], tag: str) -> int {
+    for i in 0..items.len() {
+        for t in items[i].tags {
+            if t == tag { return i }
+        }
+    }
+    return -1
+}
+fn words() -> [str] { return ["one" + "", "two" + "", "three" + ""] }
+
+fn main() {
+    # Moved on one path only, then given a new value.
+    for i in 0..3 {
+        var s = "n{i}"
+        if i == 1 { eat(s) } else { s += "+" }
+        s = "again {i}"
+        if i == 2 { print(keep(s)) }
+    }
+    # expect: again 2
+
+    # Separate fields may be lent apart.
+    var p = Pair(b: [3, 4], a: [1])
+    grow(mut p.a, p.b)
+    print(p.a.len(), p.a[2])
+    # expect: 3 4
+
+    # Values are read before the borrow is taken.
+    var xs = [5, 6]
+    xs.push(xs[0])
+    xs.push(last(mut xs) + xs.len())
+    print(xs.len(), xs[0], xs[1], xs[2])
+    # expect: 3 5 6 16
+    xs[0] = xs.pop()
+    xs[xs.len() - 1] += last(mut xs) + 100
+    print(xs.len(), xs[0])
+    # expect: 1 131
+
+    # Clones are deep.
+    var one = Item(name: "a" + "b", tags: ["t" + "1"])
+    let copy = clone(one)
+    one.tags[0] += "x"
+    one.name = "new"
+    print(one.tags[0], copy.tags[0], copy.name)
+    # expect: t1x t1 ab
+    let items = [one, copy]
+    print(find(items, "t1"), find(items, "zzz"))
+    # expect: 1 -1
+
+    # Leaving loops over temporaries early still frees them.
+    for w in words() {
+        if w == "one" { continue }
+        print(w)
+        # expect: two
+        break
+    }
+    var grid: [[int]] = []
+    for i in 0..3 {
+        var row: [int] = []
+        for j in 0..3 { row.push(i * j) }
+        grid.push(row)
+    }
+    grid[1][1] += 40
+    print(grid[1][1], grid[2][2], words()[2].len(), words().len())
+    # expect: 41 4 5 3
+    words()
+    grid.pop()
+
+    let t = Tree(value: 1, kids: [Tree(value: 2, kids: []), Tree(value: 3, kids: [Tree(value: 4, kids: [])])])
+    print(sum(t))
+    # expect: 10
+    print(two(keep("a"), "a") and two("a" + "b", "ab"))
+    # expect: true
+
+    # Moved in a branch that leaves the loop.
+    let once = "go" + "ne"
+    while true {
+        if xs.len() > 0 {
+            eat(once)
+            break
+        }
+    }
+    let empty: [[str]] = [[], clone([])]
+    print(empty.len())
+    # expect: 2
+}

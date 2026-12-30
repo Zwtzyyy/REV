@@ -1,0 +1,4 @@
+fn main() {
+    var x: i32 = 2147483647
+    x += 1  # panic: overflow in `+`
+}
