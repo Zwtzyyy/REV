@@ -31,6 +31,9 @@ pub static NATIVES: LazyLock<Vec<Native>> = LazyLock::new(|| {
         f("file_exists", vec![Ty::Str], Ty::Bool),
         f("clock", vec![], float()),
         f("random", vec![int(), int()], int()),
+        f("env", vec![Ty::Str], option(Ty::Str)),
+        f("sleep_ms", vec![int()], Ty::Nothing),
+        f("exit_code", vec![int()], Ty::Nothing),
         // Text
         f("parse_int", vec![Ty::Str], option(int())),
         f("parse_float", vec![Ty::Str], option(float())),

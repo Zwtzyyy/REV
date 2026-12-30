@@ -126,6 +126,12 @@ REV_FN bool rev_str_eq(rev_str a, rev_str b) {
     int64_t al = rev_str_len(a), bl = rev_str_len(b);
     return al == bl && (al == 0 || memcmp(rev_str_ptr(&a), rev_str_ptr(&b), (size_t)al) == 0);
 }
+REV_FN int rev_str_cmp(rev_str a, rev_str b) {
+    int64_t al = rev_str_len(a), bl = rev_str_len(b);
+    int64_t m = al < bl ? al : bl;
+    int r = m ? memcmp(rev_str_ptr(&a), rev_str_ptr(&b), (size_t)m) : 0;
+    return r ? r : (al < bl ? -1 : (al > bl ? 1 : 0));
+}
 REV_FN uint64_t rev_hash_u64(uint64_t x) {
     x ^= x >> 30;
     x *= 0xBF58476D1CE4E5B9ULL;
@@ -234,6 +240,7 @@ __declspec(dllimport) unsigned __stdcall GetConsoleCP(void);
 __declspec(dllimport) unsigned __stdcall GetConsoleOutputCP(void);
 __declspec(dllimport) int __stdcall SetConsoleCP(unsigned);
 __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned);
+__declspec(dllimport) void __stdcall Sleep(unsigned long);
 static unsigned rev_old_in, rev_old_out;
 static void rev_restore_console(void) {
     if (rev_old_in) SetConsoleCP(rev_old_in);
@@ -391,6 +398,32 @@ REV_API double rev_clock(int line, int col) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+REV_API bool rev_env(rev_str key, rev_str *out, int line, int col) {
+    int64_t n = rev_str_len(key);
+    if (n <= 0 || memchr(rev_str_ptr(&key), 0, (size_t)n)) return false;
+    char *k = (char *)malloc((size_t)n + 1);
+    if (!k) rev_panic_memory();
+    memcpy(k, rev_str_ptr(&key), (size_t)n);
+    k[n] = 0;
+    const char *v = getenv(k);
+    free(k);
+    if (!v) return false;
+    *out = rev_copy(v, (int64_t)strlen(v));
+    return true;
+}
+REV_API void rev_sleep_ms(int64_t ms, int line, int col) {
+    if (ms <= 0) return;
+#ifdef _WIN32
+    Sleep((unsigned long)ms);
+#else
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+REV_API void rev_exit_code(int64_t code, int line, int col) {
+    fflush(stdout);
+    exit((int)code);
 }
 /* From lo to hi, both included. Not for secrets. */
 REV_API int64_t rev_random(int64_t lo, int64_t hi, int line, int col) {

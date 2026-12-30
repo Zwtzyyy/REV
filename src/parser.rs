@@ -35,6 +35,8 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             p.enumeration().map(|e| prog.enums.push(e))
         } else if p.is("import") {
             p.import().map(|i| prog.imports.push(i))
+        } else if matches!(p.tok(), Tok::Ident(s) if s == "test") {
+            p.test_block().map(|t| prog.tests.push(t))
         } else {
             p.fail(
                 "expected a function, struct, enum or import here",
@@ -123,6 +125,28 @@ impl Parser {
         let r = f(self);
         self.depth -= 1;
         r
+    }
+
+    fn test_block(&mut self) -> Res<Test> {
+        let sp = self.span();
+        self.bump();
+        let name = if let Tok::Str(parts) = self.tok().clone() {
+            if parts.len() == 1 {
+                if let StrPart::Lit(s) = &parts[0] {
+                    let s = s.clone();
+                    self.bump();
+                    s
+                } else {
+                    return self.fail("expected a plain string name for `test`", "");
+                }
+            } else {
+                return self.fail("expected a plain string name for `test`", "");
+            }
+        } else {
+            return self.fail("expected a test name string, like `test \"adds\" { ... }`", "");
+        };
+        let body = self.block()?;
+        Ok(Test { name, span: sp, body, end: self.prev() })
     }
 
     fn import(&mut self) -> Res<(String, Span)> {

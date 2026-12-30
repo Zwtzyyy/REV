@@ -312,6 +312,45 @@ impl<'a> Gen<'a> {
                 line!(self, "REV_FN void push_{n}({n} *v, {it} x) {{");
                 line!(self, "    if (REV_UNLIKELY(v->len == v->cap)) grow_{n}(v);");
                 line!(self, "    v->ptr[v->len++] = x;\n}}");
+                line!(self, "REV_FN void reserve_{n}({n} *v, int64_t need) {{");
+                line!(self, "    if (need > v->cap) {{");
+                line!(self, "        int64_t cap = v->cap && v->cap <= INT64_MAX / 2 && v->cap * 2 > need ? v->cap * 2 : need;");
+                line!(self, "        v->ptr = rev_grow(v->ptr, v->len, v->cap, cap, sizeof({it}));\n        v->cap = cap;\n    }}\n}}");
+                line!(self, "REV_FN void clear_{n}({n} *v) {{");
+                if self.moves(item) {
+                    line!(self, "    for (int64_t i = 0; i < v->len; i++) {}(&v->ptr[i]);", self.drop_fn(item));
+                }
+                line!(self, "    v->len = 0;\n}}");
+                line!(self, "REV_FN void reverse_{n}({n} *v) {{");
+                line!(self, "    for (int64_t i = 0, j = v->len - 1; i < j; i++, j--) {{");
+                line!(self, "        {it} tmp = v->ptr[i]; v->ptr[i] = v->ptr[j]; v->ptr[j] = tmp;\n    }}\n}}");
+                if matches!(**item, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Str) {
+                    let lt = if **item == Ty::Str { "rev_str_cmp(a, b) < 0" } else { "a < b" };
+                    line!(self, "REV_FN bool lt_{n}({it} a, {it} b) {{ return {lt}; }}");
+                    line!(self, "static __attribute__((unused)) void sort_rec_{n}({it} *p, int64_t lo, int64_t hi) {{");
+                    line!(self, "    while (hi - lo > 16) {{");
+                    line!(self, "        int64_t mid = lo + (hi - lo) / 2;");
+                    line!(self, "        if (lt_{n}(p[mid], p[lo])) {{ {it} t = p[lo]; p[lo] = p[mid]; p[mid] = t; }}");
+                    line!(self, "        if (lt_{n}(p[hi], p[lo])) {{ {it} t = p[lo]; p[lo] = p[hi]; p[hi] = t; }}");
+                    line!(self, "        if (lt_{n}(p[hi], p[mid])) {{ {it} t = p[mid]; p[mid] = p[hi]; p[hi] = t; }}");
+                    line!(self, "        {it} piv = p[mid]; int64_t i = lo, j = hi;");
+                    line!(self, "        for (;;) {{");
+                    line!(self, "            while (lt_{n}(p[i], piv)) i++;");
+                    line!(self, "            while (lt_{n}(piv, p[j])) j--;");
+                    line!(self, "            if (i >= j) break;");
+                    line!(self, "            {it} t = p[i]; p[i] = p[j]; p[j] = t; i++; j--;");
+                    line!(self, "        }}");
+                    line!(self, "        if (j - lo < hi - j) {{ sort_rec_{n}(p, lo, j); lo = j + 1; }}");
+                    line!(self, "        else {{ sort_rec_{n}(p, j + 1, hi); hi = j; }}");
+                    line!(self, "    }}");
+                    line!(self, "    for (int64_t i = lo + 1; i <= hi; i++) {{");
+                    line!(self, "        {it} k = p[i]; int64_t j = i - 1;");
+                    line!(self, "        while (j >= lo && lt_{n}(k, p[j])) {{ p[j + 1] = p[j]; j--; }}");
+                    line!(self, "        p[j + 1] = k;");
+                    line!(self, "    }}");
+                    line!(self, "}}");
+                    line!(self, "REV_FN void sort_{n}({n} *v) {{ if (v->len > 1) sort_rec_{n}(v->ptr, 0, v->len - 1); }}");
+                }
             }
             Ty::Map(k, v) => {
                 let kt = self.ty_name(k);
@@ -598,6 +637,7 @@ impl<'a> Gen<'a> {
                 let lo_v = self.full_value(lo);
                 let hi_v = self.full_value(hi);
                 let (t, v) = (self.ty(&lo.ty), self.local(*var));
+                self.auto_reserve_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body);
                 let hoisted = self.hoist_for_range(*var, &lo.ty, &lo_v, &hi_v, *inclusive, body);
                 if *inclusive {
                     // Stops before stepping past `hi`, which could overflow.
@@ -991,6 +1031,10 @@ impl<'a> Gen<'a> {
                 let call = format!("rev_{}({})", n.name, list.join(", "));
                 match none {
                     Some((_, none)) => self.save(&e.ty, &format!("{call} ? {some} : {none}")),
+                    None if e.ty == Ty::Nothing => {
+                        line!(self, "{call};");
+                        String::new()
+                    }
                     None => self.save(&e.ty, &call),
                 }
             }
@@ -1041,6 +1085,26 @@ impl<'a> Gen<'a> {
             Op::Pop => {
                 line!(self, "if (REV_UNLIKELY({}.len == 0)) rev_panic(\"pop from an empty list\", {});", v[0], self.at(e.span));
                 self.save(&e.ty, &format!("{0}.ptr[--{0}.len]", v[0]))
+            }
+            Op::Clear => {
+                let n = self.ty(arg_ty.unwrap());
+                line!(self, "clear_{n}(&{});", v[0]);
+                String::new()
+            }
+            Op::Reverse => {
+                let n = self.ty(arg_ty.unwrap());
+                line!(self, "reverse_{n}(&{});", v[0]);
+                String::new()
+            }
+            Op::Sort => {
+                let n = self.ty(arg_ty.unwrap());
+                line!(self, "sort_{n}(&{});", v[0]);
+                String::new()
+            }
+            Op::Reserve => {
+                let n = self.ty(arg_ty.unwrap());
+                line!(self, "if ({} > 0) reserve_{n}(&{}, {}.len + {});", v[1], v[0], v[0], v[1]);
+                String::new()
             }
             Op::Clone => {
                 let code = self.clone_of(&e.ty, &v[0]);
@@ -1324,6 +1388,43 @@ impl<'a> Gen<'a> {
             }
         }
         res
+    }
+
+    fn auto_reserve_for_range(&mut self, idx_ty: &Ty, lo_v: &str, hi_v: &str, inclusive: bool, body: &[Stmt]) {
+        if !matches!(idx_ty, Ty::Int(IntTy { signed: true, bits: 64 })) {
+            return;
+        }
+        let mut counts: HashMap<LocalId, i64> = HashMap::new();
+        for s in body {
+            match s {
+                Stmt::Expr(Expr { kind: ExprKind::Op(Op::Push, args), .. })
+                    if matches!(args.first().map(|a| &a.expr.kind), Some(ExprKind::Local(_))) =>
+                {
+                    if let ExprKind::Local(id) = args[0].expr.kind {
+                        *counts.entry(id).or_insert(0) += 1;
+                    }
+                }
+                Stmt::If { .. } | Stmt::While { .. } | Stmt::ForRange { .. } | Stmt::ForEach { .. }
+                | Stmt::Match { .. } | Stmt::Return(_) | Stmt::Break | Stmt::Continue => return,
+                _ => {}
+            }
+        }
+        if counts.is_empty() {
+            return;
+        }
+        let cmp = if inclusive { "<=" } else { "<" };
+        let inc = if inclusive { 1 } else { 0 };
+        line!(self, "if ({lo_v} {cmp} {hi_v}) {{");
+        let trips = self.fresh();
+        line!(self, "uint64_t {trips} = (uint64_t){hi_v} - (uint64_t){lo_v} + {inc}u;");
+        line!(self, "if ({trips} <= (1ULL << 30)) {{");
+        for (id, k) in counts {
+            let n = self.ty(&self.f.locals[id].ty.clone());
+            let l = self.local(id);
+            let place = if self.by_pointer(&self.f.locals[id]) { format!("(*{l})") } else { l };
+            line!(self, "reserve_{n}(&{place}, {place}.len + (int64_t){trips} * {k});");
+        }
+        line!(self, "}}\n}}");
     }
 }
 

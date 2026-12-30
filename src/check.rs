@@ -7,7 +7,8 @@ use crate::hir::*;
 use std::collections::HashMap;
 
 const BUILTINS: &[&str] = &[
-    "print", "len", "push", "pop", "remove", "clone", "assert", "sqrt", "some", "none", "ok", "error", "get_or",
+    "print", "len", "push", "pop", "remove", "clear", "reserve", "sort", "reverse", "clone", "assert", "sqrt",
+    "some", "none", "ok", "error", "get_or",
 ];
 const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
 /// Types with something inside, which need brackets.
@@ -1506,7 +1507,7 @@ impl Checker {
         if name.name == "ok" && args.is_empty() {
             return op(Op::Variant(0), vec![], Ty::Result(Box::new(Ty::Nothing)));
         }
-        let two = matches!(name.name.as_str(), "push" | "remove" | "get_or" | "get" | "has" | "del");
+        let two = matches!(name.name.as_str(), "push" | "remove" | "reserve" | "get_or" | "get" | "has" | "del");
         let three = name.name == "set";
         if !self.count(name, args.len(), 1 + two as usize + 2 * three as usize) {
             return self.bad(span);
@@ -1567,6 +1568,23 @@ impl Checker {
             ("pop", Ty::List(t)) => {
                 let a = self.finish_arg(&args[0], first, "list", Access::Mut, method);
                 op(Op::Pop, vec![a], (**t).clone())
+            }
+            ("clear", Ty::List(_)) => {
+                let a = self.finish_arg(&args[0], first, "list", Access::Mut, method);
+                op(Op::Clear, vec![a], Ty::Nothing)
+            }
+            ("reverse", Ty::List(_)) => {
+                let a = self.finish_arg(&args[0], first, "list", Access::Mut, method);
+                op(Op::Reverse, vec![a], Ty::Nothing)
+            }
+            ("sort", Ty::List(t)) if matches!(**t, Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Bool) => {
+                let a = self.finish_arg(&args[0], first, "list", Access::Mut, method);
+                op(Op::Sort, vec![a], Ty::Nothing)
+            }
+            ("reserve", Ty::List(_)) => {
+                let list = self.finish_arg(&args[0], first, "list", Access::Mut, method);
+                let cap = self.arg(&args[1], "capacity", Access::Read, &Ty::Int(IntTy::INT), false);
+                op(Op::Reserve, vec![list, cap], Ty::Nothing)
             }
             ("push", Ty::List(t)) => {
                 let list = self.finish_arg(&args[0], first, "list", Access::Mut, method);

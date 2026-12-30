@@ -11,7 +11,7 @@ mod own;
 mod parser;
 mod prove;
 
-use diag::{Diag, Source};
+use diag::{Diag, Source, Span};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -20,6 +20,7 @@ Rev compiler 0.1
 
   rev run <file.rev> [args...]  build and run; args go to the program
   rev build <file.rev> [-o out] build a native program
+  rev test <file.rev>           run all `test \"...\" { ... }` blocks
   rev check <file.rev>          report errors only
   rev emit-c <file.rev>         print the generated C
 
@@ -44,7 +45,7 @@ fn fail(msg: impl std::fmt::Display) -> i32 {
 fn real_main() -> i32 {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
-    if !matches!(command.as_str(), "run" | "build" | "check" | "emit-c") {
+    if !matches!(command.as_str(), "run" | "build" | "test" | "check" | "emit-c") {
         println!("{USAGE}");
         return if matches!(command.as_str(), "" | "help" | "--help" | "-h") { 0 } else { 2 };
     }
@@ -75,7 +76,7 @@ fn real_main() -> i32 {
         Err(e) => return fail(format!("cannot read {file}: {e}")),
     };
     let src = Source::new(file.replace('\\', "/"), text);
-    let prog = match analyse(&src) {
+    let prog = match analyse(&src, command == "test") {
         Ok(p) => p,
         Err(mut diags) => {
             diags.sort_by_key(|d| d.span.lo);
@@ -100,7 +101,7 @@ fn real_main() -> i32 {
     if let Err(e) = std::fs::create_dir_all(&temp) {
         return fail(format!("cannot create {}: {e}", temp.display()));
     }
-    let exe = if command == "run" {
+    let exe = if command == "run" || command == "test" {
         temp.join(format!("program{}", std::env::consts::EXE_SUFFIX))
     } else {
         out.unwrap_or_else(|| Path::new(&file).with_extension(std::env::consts::EXE_EXTENSION))
@@ -118,10 +119,69 @@ fn real_main() -> i32 {
 }
 
 /// Later stages run only if earlier ones found nothing wrong.
-fn analyse(src: &Source) -> Result<hir::Program, Vec<Diag>> {
+fn analyse(src: &Source, test_mode: bool) -> Result<hir::Program, Vec<Diag>> {
     let mut seen = std::collections::HashSet::new();
     let mut tree = parse_file(Path::new(&src.name), src, &mut seen)?;
     let _ = &mut tree.imports;
+    if test_mode {
+        let tests = std::mem::take(&mut tree.tests);
+        tree.funcs.retain(|f| f.name.name != "main");
+        let mut main_body = vec![];
+        for (i, t) in tests.into_iter().enumerate() {
+            let fn_name = format!("__rev_test_{i}");
+            let span = t.span;
+            tree.funcs.push(ast::Func {
+                is_extern: false,
+                name: ast::Ident { name: fn_name.clone(), span },
+                type_params: vec![],
+                params: vec![],
+                ret: None,
+                body: t.body,
+                end: t.end,
+            });
+            main_body.push(ast::Stmt {
+                kind: ast::StmtKind::Expr(ast::Expr {
+                    kind: ast::ExprKind::Call {
+                        name: ast::Ident { name: fn_name, span },
+                        type_args: vec![],
+                        args: vec![],
+                        method: false,
+                    },
+                    span,
+                }),
+                span,
+            });
+            main_body.push(ast::Stmt {
+                kind: ast::StmtKind::Expr(ast::Expr {
+                    kind: ast::ExprKind::Call {
+                        name: ast::Ident { name: "print".into(), span },
+                        type_args: vec![],
+                        args: vec![ast::Arg {
+                            name: None,
+                            is_mut: false,
+                            expr: ast::Expr {
+                                kind: ast::ExprKind::Str(vec![ast::StrPiece::Lit(format!("ok {}", t.name))]),
+                                span,
+                            },
+                        }],
+                        method: false,
+                    },
+                    span,
+                }),
+                span,
+            });
+        }
+        let sp = Span { lo: 0, hi: 0 };
+        tree.funcs.push(ast::Func {
+            is_extern: false,
+            name: ast::Ident { name: "main".into(), span: sp },
+            type_params: vec![],
+            params: vec![],
+            ret: None,
+            body: main_body,
+            end: sp,
+        });
+    }
     let prog = check::check(&tree)?;
     let owner_errors = own::check(&prog);
     if owner_errors.is_empty() { Ok(prog) } else { Err(owner_errors) }
@@ -165,6 +225,7 @@ fn parse_file(
         tree.structs.extend(child.structs);
         tree.enums.extend(child.enums);
         tree.funcs.extend(child.funcs);
+        tree.tests.extend(child.tests);
     }
     Ok(tree)
 }

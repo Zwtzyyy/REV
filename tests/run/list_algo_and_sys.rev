@@ -1,0 +1,35 @@
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+test "add works" {
+    assert(add(2, 3) == 5)
+}
+
+test "sort works" {
+    var xs = [3, 1, 2]
+    xs.sort()
+    assert(xs[0] == 1 and xs[1] == 2 and xs[2] == 3)
+}
+
+fn main() {
+    var nums = [5, 2, 9, 1, 5, 6]
+    nums.reserve(20)
+    nums.sort()
+    nums.reverse()
+    print(nums[0], nums[1], nums[5])
+
+    var words = ["zebra", "apple", "mango"]
+    words.sort()
+    print(words[0], words[1], words[2])
+    words.clear()
+    print(words.len())
+
+    sleep_ms(1)
+    let missing = env("REV_DEFINITELY_MISSING_VAR_12345")
+    print(missing.get_or("none"))
+}
+# expect: 9 6 1
+# expect: apple mango zebra
+# expect: 0
+# expect: none
