@@ -5,7 +5,8 @@
 //! a Rev variable zeroes it, and dropping a zeroed value does nothing.
 
 use crate::ast::{BinOp, UnOp};
-use crate::diag::{Source, Span};
+use crate::diag::{quote, Source, Span};
+use crate::check::show;
 use crate::hir::*;
 use crate::prove::{FuncProof, ProgramProof};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -53,6 +54,9 @@ struct Gen<'a> {
     /// For `rev run --live`: variables can move to a newer build of the program.
     live: bool,
     keeps: BTreeSet<Ty>,
+    /// For `--debug`: notes the source line of all code, and leaves out what makes
+    /// a program faster by moving its steps around.
+    debug: bool,
     apart: bool,
     uses_net: bool,
     uses_ui: bool,
@@ -115,6 +119,8 @@ pub struct Code {
     pub bodies: Vec<(String, usize, String)>,
     pub start: String,
     pub main: String,
+    /// For a debugger, as JSON. Empty unless asked for.
+    pub map: String,
 }
 
 impl Code {
@@ -129,14 +135,33 @@ impl Code {
 }
 
 pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str, live: bool) -> String {
-    match pieces(p, src, proof, target, false, live) {
+    match pieces(p, src, proof, target, false, live, false) {
         Ok(code) => code.text(),
         Err(text) => text,
     }
 }
 
+/// C code in which a debugger finds the lines of the source, and a map that tells
+/// it what variables and types look like. `files` are the names it will see.
+pub fn debuggable(p: &Program, src: &Source, proof: &ProgramProof, files: &[String]) -> (String, String) {
+    let Ok(mut code) = pieces(p, src, proof, "host", false, false, true) else { unreachable!("only OS targets are finished early") };
+    for (_, first, text) in &mut code.bodies {
+        let (mut out, mut at) = (String::new(), *first);
+        for l in text.lines() {
+            match l.strip_prefix(MARK) {
+                Some(n) => at = n.parse().unwrap(),
+                // Every line, as the C compiler would count on from the last one.
+                None => out += &format!("#line {} {}\n{l}\n", at & 0xfffff, quote(&files[(at >> 20).min(files.len() - 1)])),
+            }
+        }
+        *text = out + "#line 1 \"rev-runtime\"\n";
+    }
+    (format!("#define REV_DEBUG\n{}", code.text()), code.map)
+}
+const MARK: char = '\u{1}';
+
 /// `Err` holds the finished code of an OS target.
-pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apart: bool, live: bool) -> Result<Code, String> {
+pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apart: bool, live: bool, debug: bool) -> Result<Code, String> {
     let mut g = Gen {
         p,
         src,
@@ -157,6 +182,7 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         unsafe_depth: 0,
         apart,
         live,
+        debug,
         keeps: BTreeSet::new(),
         uses_net: false,
         uses_ui: false,
@@ -260,10 +286,12 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         defs.push_str("#define REV_PICK\n");
         compute += include_str!("../runtime/pick.h");
     }
+    let map = if debug { g.map() } else { String::new() };
     Ok(Code {
         defs, runtime, images, view, compute, heads, bodies, start,
         files: src.file_names().take(2048).map(c_string).collect::<Vec<_>>().join(", "),
         types: g.out,
+        map,
         spawn: g.spawn_wrappers,
         main: fn_name(main),
     })
@@ -326,6 +354,58 @@ pub fn c_string(s: &str) -> String {
 
 impl<'a> Gen<'a> {
     // ---- types ----
+
+    fn map(&self) -> String {
+        let list = |items: Vec<String>| format!("[{}]", items.join(","));
+        let object = |items: Vec<String>| format!("{{{}}}", items.join(","));
+        let c = |t: &Ty| quote(&self.ty_name(t));
+        let mut all = self.made.clone();
+        all.insert(Ty::List(Box::new(Ty::Str)));
+        for f in &self.p.funcs { all.extend(f.locals.iter().map(|l| l.ty.clone())); }
+        for t in self.made.iter() { all.extend(self.parts(t)); }
+        for t in self.made.iter() {
+            match t {
+                Ty::List(t) | Ty::Array(t, _) | Ty::Task(t) => { all.insert((**t).clone()); }
+                Ty::Map(k, v) => all.extend([(**k).clone(), (**v).clone()]),
+                _ => {}
+            }
+        }
+        let types = all.iter().filter(|t| !matches!(t, Ty::Error | Ty::Nothing)).map(|t| {
+            let what = match t {
+                Ty::Int(_) => r#""kind":"int""#.into(),
+                Ty::Float(_) => r#""kind":"float""#.into(),
+                Ty::Bool => r#""kind":"bool""#.into(),
+                Ty::Str => r#""kind":"str""#.into(),
+                Ty::List(i) => format!(r#""kind":"list","of":{}"#, c(i)),
+                Ty::Array(i, n) => format!(r#""kind":"array","of":{},"len":{n}"#, c(i)),
+                Ty::Map(k, v) => format!(r#""kind":"map","key":{},"value":{}"#, c(k), c(v)),
+                Ty::Task(_) => r#""kind":"task""#.into(),
+                _ => match self.variants(t) {
+                    Some(v) => format!(r#""kind":"enum","variants":{}"#, list(v.iter()
+                        .map(|v| format!("[{},{}]", quote(&v.name), list(v.values.iter().map(c).collect()))).collect())),
+                    None => {
+                        let Ty::Struct(i) = t else { unreachable!() };
+                        format!(r#""kind":"struct","fields":{}"#, list(self.p.structs[*i].fields.iter()
+                            .map(|f| format!("[{},{}]", quote(&f.0), c(&f.1))).collect()))
+                    }
+                },
+            };
+            format!(r#"{}:{{"name":{},{what}}}"#, c(t), quote(&show(&self.p.structs, t)))
+        }).collect();
+        let funcs = self.p.funcs.iter().filter(|f| !f.is_extern).map(|f| {
+            let vars = f.locals.iter().enumerate().filter(|l| !matches!(l.1.ty, Ty::Error | Ty::Nothing)).map(|(id, l)| {
+                let at = if f.params.contains(&id) { 0 } else { self.src.pos(l.span.lo).0 };
+                format!(r#"{}:{{"name":{},"type":{},"line":{at}}}"#, quote(&format!("v{id}_{}", l.name)), quote(&l.name), c(&l.ty))
+            }).collect();
+            format!(r#"{}:{{"name":{},"vars":{}}}"#, quote(&fn_name(f)), quote(&f.name), object(vars))
+        }).collect();
+        format!(r#"{{"files":{},"types":{},"funcs":{}}}"#, list(self.src.file_names().map(quote).collect()), object(types), object(funcs))
+    }
+
+    /// The code after this comes from here in the source.
+    fn mark(&mut self, span: Span) {
+        if self.debug { line!(self, "{MARK}{}", self.line_of(span)); }
+    }
 
     fn ty(&mut self, t: &Ty) -> String {
         match t {
@@ -920,6 +1000,12 @@ impl<'a> Gen<'a> {
 
     fn stmt(&mut self, s: &Stmt) {
         match s {
+            Stmt::Let(id, _) => self.mark(self.f.locals[*id].span),
+            Stmt::Update { target: e, .. } | Stmt::Assign { target: e, .. } | Stmt::Expr(e) | Stmt::If { cond: e, .. } | Stmt::While { cond: e, .. }
+            | Stmt::ForRange { lo: e, .. } | Stmt::ForEach { list: e, .. } | Stmt::Match { subject: e, .. } | Stmt::Return(Some(e)) => self.mark(e.span),
+            _ => {}
+        }
+        match s {
             Stmt::Let(id, e) => {
                 let v = self.full_value(e);
                 let t = self.ty(&e.ty);
@@ -993,13 +1079,14 @@ impl<'a> Gen<'a> {
             Stmt::ForRange { var, lo, hi, inclusive, body } => {
                 let lo_v = self.full_value(lo);
                 let hi_v = self.full_value(hi);
-                if self.try_zero_fill_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body) {
+                if !self.debug && self.try_zero_fill_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body) {
                     return;
                 }
-                let lo_v = if *inclusive { lo_v } else { self.jam(*var, &lo.ty, &lo_v, &hi_v, body).unwrap_or(lo_v) };
+                let lo_v = if *inclusive || self.debug { lo_v } else { self.jam(*var, &lo.ty, &lo_v, &hi_v, body).unwrap_or(lo_v) };
                 let (t, v) = (self.ty(&lo.ty), self.local(*var));
                 self.auto_reserve_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body);
-                let hoisted = self.hoist_for_range(*var, &lo.ty, &lo_v, &hi_v, *inclusive, body);
+                let hoisted = if self.debug { HoistResult { unchecked: vec![], bases: vec![], ptrs: vec![] } }
+                    else { self.hoist_for_range(*var, &lo.ty, &lo_v, &hi_v, *inclusive, body) };
                 if *inclusive && self.fp.safe_inclusive_for.contains(&lo.span.to(hi.span)) {
                     line!(self, "for ({t} {v} = {lo_v}; {v} <= {hi_v}; {v}++)");
                 } else if *inclusive {

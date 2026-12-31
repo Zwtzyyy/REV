@@ -94,7 +94,7 @@ Linux is new and has been tested on one Arch system, so expect rough edges.
 
 ## Not there yet
 
-Apps on macOS, screen reader support, a debugger, and a language
+Apps on macOS, screen reader support, and a language
 server for editors other than VS Code. The syntax can still change. Do not trust REV with anything important yet.
 
 ## Language resources

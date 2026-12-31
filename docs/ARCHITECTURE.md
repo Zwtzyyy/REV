@@ -80,6 +80,7 @@ that is a Rev bug and the message says so.
 
 `cargo test` runs every file in:
 
+- `tests/debug.rs`: a debugger follows a real program (needs Node and gdb, else skipped)
 - `tests/live.rs`: real windows that take edits, and damaged saved variables
 - `tests/packages.rs`: packages from git repositories on the same computer
 - `tests/parts.rs`: edits must never give an old result, nor compile too much
@@ -91,6 +92,13 @@ Programs that run are built with `--checked`: UBSan traps, freed memory is
 overwritten, and any leaked allocation fails the test.
 
 `python bench/bench.py` compares speed, memory and size against C++.
+
+## Debugging
+
+With `--debug`, codegen writes a `#line` for every line of a function, so gdb knows the
+`.rev` file and line, and leaves out what reorders or merges steps. `rev build --map
+out.json` does the same for an editor and also writes which C names stand for which
+variables and types. `editors/vscode/debug.js` reads that map and drives gdb.
 
 ## Native backends and measurements
 

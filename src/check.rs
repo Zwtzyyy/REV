@@ -183,19 +183,7 @@ impl Checker {
     }
 
     fn show(&self, ty: &Ty) -> String {
-        match ty {
-            Ty::Struct(i) => self.structs[*i].name.clone(),
-            Ty::List(t) => format!("[{}]", self.show(t)),
-            Ty::Array(t, n) => format!("[{}: {n}]", self.show(t)),
-            Ty::Map(k, v) => format!("Map[{}, {}]", self.show(k), self.show(v)),
-            Ty::Task(t) => format!("Task[{}]", self.show(t)),
-            Ty::Option(t) => format!("Option[{}]", self.show(t)),
-            Ty::Result(t) if **t == Ty::Nothing => "Result".into(),
-            Ty::Result(t) => format!("Result[{}]", self.show(t)),
-            Ty::Nothing => "nothing".into(),
-            Ty::Error => "?".into(),
-            _ => TYPES.iter().find(|t| t.1 == *ty).unwrap().0.into(),
-        }
+        show(&self.structs, ty)
     }
 
     fn moves(&self, ty: &Ty) -> bool {
@@ -1797,5 +1785,22 @@ impl Checker {
                 self.bad(span)
             }
         }
+    }
+}
+
+/// A type as it is written in the source.
+pub fn show(structs: &[Struct], ty: &Ty) -> String {
+    match ty {
+        Ty::Struct(i) => structs[*i].name.clone(),
+        Ty::List(t) => format!("[{}]", show(structs, t)),
+        Ty::Array(t, n) => format!("[{}: {n}]", show(structs, t)),
+        Ty::Map(k, v) => format!("Map[{}, {}]", show(structs, k), show(structs, v)),
+        Ty::Task(t) => format!("Task[{}]", show(structs, t)),
+        Ty::Option(t) => format!("Option[{}]", show(structs, t)),
+        Ty::Result(t) if **t == Ty::Nothing => "Result".into(),
+        Ty::Result(t) => format!("Result[{}]", show(structs, t)),
+        Ty::Nothing => "nothing".into(),
+        Ty::Error => "?".into(),
+        _ => TYPES.iter().find(|t| t.1 == *ty).unwrap().0.into(),
     }
 }

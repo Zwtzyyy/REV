@@ -104,19 +104,6 @@ impl Source {
     }
 
     pub fn json(&self, diagnostics: &[Diag]) -> String {
-        fn quote(s: &str) -> String {
-            let mut out = String::from("\"");
-            for ch in s.chars() {
-                match ch {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
-                    _ => out.push(ch),
-                }
-            }
-            out.push('"');
-            out
-        }
         let items = diagnostics.iter().map(|d| {
             let location = if self.text.get(d.span.lo..d.span.hi).is_some() {
                 let (line, col) = self.pos(d.span.lo);
@@ -196,4 +183,19 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Text as JSON.
+pub fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }

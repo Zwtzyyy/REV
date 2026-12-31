@@ -134,6 +134,7 @@ fn real_main() -> i32 {
     let (mut windowed, mut live) = (false, false);
     let inspect = command == "inspect";
     let (mut steps, mut size, mut shot) = (String::new(), String::new(), None);
+    let mut map = None;
     let mut libs = vec![];
     let mut passed = vec![];
     while let Some(a) = args.next() {
@@ -163,6 +164,11 @@ fn real_main() -> i32 {
             "--windowed" if cfg!(windows) && command == "build" => windowed = true,
             "--windowed" => return fail("--windowed requires rev build on Windows"),
             "--debug" => debug = true,
+            // For editors: writes what a debugger must know about the program.
+            "--map" if command == "build" => match args.next() {
+                Some(m) => { debug = true; map = Some(m); }
+                None => return fail("`--map` needs a file name"),
+            },
             "--checked" => checked = true,
             "--native" => native = true,
             "-l" => match args.next() {
@@ -237,7 +243,19 @@ fn real_main() -> i32 {
             return start(&app, &passed, inspect.then_some((steps, size)), shot);
         }
     }
-    let mut c = codegen::generate(&prog, &src, &proof, target, live);
+    let mut c = if debug && target == "host" && !live {
+        // An editor gets short names, which no debugger can misread, and knows the real ones.
+        let files: Vec<String> = src.file_names().enumerate().map(|(i, n)| if map.is_some() { format!("rev-{i}.rev") } else {
+            std::path::absolute(n).map_or(n.into(), |p| p.to_string_lossy().replace('\\', "/"))
+        }).collect();
+        let (c, about) = codegen::debuggable(&prog, &src, &proof, &files);
+        if let Some(to) = &map {
+            if let Err(e) = std::fs::write(to, about) { return fail(format!("cannot write {to}: {e}")); }
+        }
+        c
+    } else {
+        codegen::generate(&prog, &src, &proof, target, live)
+    };
     if !cfg!(windows) && command != "emit-c" && c.contains("#define REV_SOUND\n") { return fail("playing sound works on Windows only for now"); }
     let mut files = String::new();
     let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
@@ -292,7 +310,7 @@ fn report(src: &Source, mut diags: Vec<Diag>) {
 /// has an `app`, or `None` if it has to be built the ordinary way.
 fn quick(prog: &hir::Program, src: &Source, proof: &prove::ProgramProof, bundles: &mut [(String, PathBuf)], libs: &[String], inspect: bool, live: bool) -> Option<(PathBuf, bool)> {
     let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
-    let code = codegen::pieces(prog, src, proof, "host", true, live).ok().filter(|c| !inspect || !c.view.is_empty())?;
+    let code = codegen::pieces(prog, src, proof, "host", true, live, false).ok().filter(|c| !inspect || !c.view.is_empty())?;
     let mut link: Vec<String> = system_libs(&code.defs).iter().map(|l| l.to_string()).collect();
     link.extend(libs.iter().map(|l| format!("-l{l}")));
     let cc = std::env::var("REV_CC").ok();

@@ -103,6 +103,20 @@ fn programs_work_built_from_parts() {
     });
 }
 
+/// Debug builds leave out optimisations and mark every line, but must do the same.
+#[test]
+fn programs_work_in_a_debug_build() {
+    each("run", |p, text| {
+        let want: String = marks(text, "expect").iter().map(|l| format!("{l}\n")).collect();
+        let o = rev(&["run", "--debug"], p, &marks(text, "input").iter().map(|l| format!("{l}\n")).collect::<String>());
+        let (got, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        if o.status.code() != Some(0) || got != want {
+            return Err(format!("exit {:?}\nwanted:\n{want}\ngot:\n{got}\n{err}", o.status.code()));
+        }
+        Ok(())
+    });
+}
+
 /// Each `# panic:` file holds one `main` and stops with that message and line.
 #[test]
 fn bad_operations_panic() {

@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const text = require('./text');
+const { Session } = require('./debug');
 
 const LANG = { language: 'rev', scheme: 'file' };
 const ELEMENT_HELP = {
@@ -308,6 +309,29 @@ async function start(command, extra = [], options = []) {
   return vscode.tasks.executeTask(task);
 }
 
+// ---- debugging ----
+
+/** Fills in what a launch.json leaves out, also when there is none. */
+async function configure(folder, config) {
+  if (!config.type) Object.assign(config, { type: 'rev', request: 'launch', name: 'Debug' });
+  if (!config.program) {
+    const doc = await current();
+    if (!doc) return vscode.window.showErrorMessage('Open a .rev file to debug.').then(() => undefined);
+    config.program = doc.uri.fsPath;
+  } else await vscode.workspace.saveAll(false);
+  return config;
+}
+
+function adapter() {
+  const exe = rev();
+  if (!exe) throw Error('REV was not found. Set rev.path.');
+  const sent = new vscode.EventEmitter();
+  const session = new Session(m => sent.fire(m), { rev: exe, gdb: vscode.workspace.getConfiguration('rev').get('gdb') || 'gdb' });
+  return new vscode.DebugAdapterInlineImplementation({
+    onDidSendMessage: sent.event, handleMessage: m => { session.handle(m); }, dispose: () => { session.stop(); sent.dispose(); }
+  });
+}
+
 const previews = new Map();
 async function draw(doc) {
   const p = previews.get(doc.uri.toString());
@@ -364,6 +388,7 @@ function lenses(doc) {
   const main = all.find(s => s.kind === 'fn' && s.name === 'main');
   if (main) {
     add(main, '$(play) Run', 'rev.run');
+    add(main, '$(debug-alt) Debug', 'rev.debug');
     if (/^\s*app\s*\(/m.test(doc.getText())) { add(main, '$(zap) Run live', 'rev.live'); add(main, 'Picture', 'rev.preview'); }
   }
   const test = all.find(s => s.kind === 'test');
@@ -412,6 +437,9 @@ function activate(context) {
       }
     }),
     C.registerCommand('rev.run', () => start('run')), C.registerCommand('rev.test', () => start('test')),
+    C.registerCommand('rev.debug', () => vscode.debug.startDebugging(undefined, { type: 'rev', request: 'launch', name: 'Debug' })),
+    vscode.debug.registerDebugConfigurationProvider('rev', { resolveDebugConfiguration: configure }),
+    vscode.debug.registerDebugAdapterDescriptorFactory('rev', { createDebugAdapterDescriptor: adapter }),
     C.registerCommand('rev.live', () => start('run', [], ['--live'])),
     C.registerCommand('rev.build', async () => {
       const editor = vscode.window.activeTextEditor;

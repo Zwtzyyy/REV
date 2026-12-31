@@ -8,8 +8,8 @@ const path = require('path');
 const text = require('../text');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
-async function until(what, f) {
-  for (let i = 0; i < 100; i++) { const v = await f(); if (v) return v; await wait(100); }
+async function until(what, f, seconds = 10) {
+  for (let i = 0; i < seconds * 10; i++) { const v = await f(); if (v) return v; await wait(100); }
   throw Error('waited too long for ' + what);
 }
 
@@ -88,7 +88,21 @@ exports.run = async () => {
       const active = vscode.window.activeTextEditor;
       await active.edit(e => e.insert(new vscode.Position(doc.lineCount - 1, 0), '\ntest "two" {\n    assert(double(2) == 4)\n    let _ = write_file("ran.txt", "yes")\n}\n'));
       await vscode.commands.executeCommand('rev.test');
-      await until('the tests to run', () => fs.existsSync(path.join(dir, 'ran.txt')));
+      // A new compiler has nothing built yet, so this can take a while.
+      await until('the tests to run', () => fs.existsSync(path.join(dir, 'ran.txt')), 30);
+    });
+    await step('debugging', async () => {
+      const small = path.join(dir, 'small.rev');
+      fs.writeFileSync(small, 'fn main() {\n    let name = "Zoë"\n    print(name)\n}\n');
+      const opened = await vscode.workspace.openTextDocument(small);
+      await vscode.window.showTextDocument(opened, vscode.ViewColumn.One);
+      vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(opened.uri, new vscode.Position(2, 0)))]);
+      await vscode.commands.executeCommand('rev.debug');
+      const frame = await until('a stop', () => vscode.debug.activeStackItem && vscode.debug.activeStackItem.frameId && vscode.debug.activeStackItem, 20);
+      const { result } = await frame.session.customRequest('evaluate', { expression: 'name', frameId: frame.frameId });
+      assert.strictEqual(result, '"Zoë"');
+      await frame.session.customRequest('continue', { threadId: frame.threadId });
+      await until('the end', () => !vscode.debug.activeDebugSession);
     });
   } catch (e) {
     log.push('FAILED ' + (e.stack || e));

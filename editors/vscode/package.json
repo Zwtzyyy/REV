@@ -1,15 +1,15 @@
 {
   "name": "rev-language",
   "displayName": "REV",
-  "description": "Errors as you type, suggestions, one-click run and a live picture of your app for the REV language.",
-  "version": "0.3.0",
+  "description": "Errors as you type, suggestions, one-click run, a debugger and a live picture of your app for the REV language.",
+  "version": "0.4.0",
   "publisher": "Zwtzy",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/Zwtzyyy/REV.git", "directory": "editors/vscode" },
   "engines": { "vscode": "^1.85.0" },
-  "categories": ["Programming Languages", "Snippets", "Formatters"],
+  "categories": ["Programming Languages", "Debuggers", "Snippets", "Formatters"],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:rev"],
+  "activationEvents": ["onLanguage:rev", "onDebugResolve:rev"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": "limited", "description": "Without trust only colours and snippets work, as the rest runs the REV compiler." },
     "virtualWorkspaces": false
@@ -26,6 +26,7 @@
     ],
     "commands": [
       { "command": "rev.run", "title": "Run", "category": "REV", "icon": "$(play)" },
+      { "command": "rev.debug", "title": "Debug", "category": "REV", "icon": "$(debug-alt)" },
       { "command": "rev.live", "title": "Run live, updating on save", "category": "REV", "icon": "$(zap)" },
       { "command": "rev.test", "title": "Test", "category": "REV", "icon": "$(beaker)" },
       { "command": "rev.build", "title": "Build an exe", "category": "REV", "icon": "$(package)" },
@@ -35,6 +36,7 @@
     "menus": {
       "editor/title/run": [
         { "command": "rev.run", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "rev.debug", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "rev.live", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "rev.test", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@2" },
         { "command": "rev.build", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@3" }
@@ -44,12 +46,36 @@
       ],
       "commandPalette": [
         { "command": "rev.run", "when": "editorLangId == rev" },
+        { "command": "rev.debug", "when": "editorLangId == rev" },
         { "command": "rev.live", "when": "editorLangId == rev" },
         { "command": "rev.test", "when": "editorLangId == rev" },
         { "command": "rev.build", "when": "editorLangId == rev" },
         { "command": "rev.preview", "when": "editorLangId == rev" }
       ]
     },
+    "breakpoints": [{ "language": "rev" }],
+    "debuggers": [
+      {
+        "type": "rev",
+        "label": "REV",
+        "languages": ["rev"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": { "type": "string", "description": "The .rev file to debug.", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "What the program is started with." },
+              "cwd": { "type": "string", "description": "The folder it runs in. Its own if not given." },
+              "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables." },
+              "input": { "type": "string", "description": "A file the program reads as its input." },
+              "stopOnEntry": { "type": "boolean", "description": "Stop at the start of main." }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "rev", "request": "launch", "name": "Debug this file", "program": "${file}" }
+        ]
+      }
+    ],
     "taskDefinitions": [
       { "type": "rev", "required": ["command"], "properties": { "command": { "type": "string" } } }
     ],
@@ -59,6 +85,12 @@
     "configuration": {
       "title": "REV",
       "properties": {
+        "rev.gdb": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Where `gdb` is, for debugging. If empty, it is looked for on PATH."
+        },
         "rev.path": {
           "type": "string",
           "default": "",

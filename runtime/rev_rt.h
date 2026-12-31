@@ -1619,6 +1619,10 @@ REV_API void rev_ui_app_window(rev_str title, rev_str url, int64_t w, int64_t h,
 /* ---- start and end ---- */
 
 static void rev_start(int argc, char **argv) {
+#ifdef REV_DEBUG
+    /* What was printed shows up at once, also while stopped. */
+    setvbuf(stdout, NULL, _IONBF, 0);
+#endif
     rev_argc = argc;
     rev_argv = argv;
 #ifdef _WIN32
