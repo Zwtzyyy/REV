@@ -29,13 +29,18 @@ REV compiler by Zwtzy
   rev build <file.rev> [-o out] build a native program
   rev test <file.rev>           run all `test \"...\" { ... }` blocks
   rev check [--json] <file.rev>          report errors only
+  rev words                     list everything built in, as JSON for editors
   rev inspect <file.rev> [steps] print an app's layout without opening a window
   rev emit-c <file.rev>         print the generated C
 
 Steps for inspect run in order, with simulated time:
   --click <label>  --hover <label>  --type <text>  --key <name>  --tab  --wait <ms>
   --right-click <label>  --double-click <label>  --drag <label>=<x>,<y>
+  --scroll <label>=<distance>  the scroll that this is in
   --size <W>x<H>  window size     --shot <out.png>  save a picture at the end
+  --pick <folder> answers pick_folder
+
+`check --stdin` reads the text from standard input, for editors with unsaved files.
 
 Options for run and build (for run, put them before the file):
   --debug     faster build, slower program, debug symbols
@@ -85,6 +90,10 @@ fn real_main() -> i32 {
             println!("rev run \"{}\"\nrev test \"{}\"", file.display(), file.display());
             return 0;
         }
+        "words" => {
+            println!("{}", words());
+            return 0;
+        }
         "doctor" => {
             println!("REV {} by Zwtzy | {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
             let dir = std::env::temp_dir().join(format!("rev-doctor-{}", std::process::id()));
@@ -107,7 +116,7 @@ fn real_main() -> i32 {
     }
     let (mut file, mut out, mut debug, mut checked, mut native) = (None, None, false, false, false);
     let mut target = "host";
-    let mut json = false;
+    let (mut json, mut stdin) = (false, false);
     let mut windowed = false;
     let inspect = command == "inspect";
     let (mut steps, mut size, mut shot) = (String::new(), String::new(), None);
@@ -117,15 +126,18 @@ fn real_main() -> i32 {
         match a.as_str() {
             _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
             "--tab" if inspect => steps.push_str("tab\n"),
-            "--click" | "--right-click" | "--double-click" | "--drag" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" if inspect => {
+            "--click" | "--right-click" | "--double-click" | "--drag" | "--scroll" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" | "--pick" if inspect => {
                 let Some(v) = args.next() else { return fail(format!("`{a}` needs a value")) };
                 match a.as_str() {
                     "--size" => size = v,
                     "--shot" => shot = Some(v),
+                    // Read by the program, which starts with the same environment.
+                    "--pick" => std::env::set_var("REV_INSPECT_PICK", v),
                     _ => steps += &format!("{} {}\n", &a[2..], v.replace('\n', " ")),
                 }
             }
             "--json" if command == "check" => json = true,
+            "--stdin" if command == "check" => stdin = true,
             "--freestanding" | "--uefi" => {
                 if target != "host" || !matches!(command.as_str(), "build" | "emit-c") {
                     return fail("choose one OS target with build or emit-c");
@@ -151,7 +163,7 @@ fn real_main() -> i32 {
         }
     }
     let Some(file) = file else { return fail("give a source file, as in `rev run hello.rev`") };
-    let text = match std::fs::read_to_string(&file) {
+    let text = match if stdin { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&file) } {
         Ok(t) => t,
         Err(e) if json => {
             let src = Source::new(file, String::new());
@@ -421,6 +433,31 @@ fn start(exe: &Path, args: &[String], inspect: Option<(String, String)>, shot: O
     }
 }
 
+/// What an editor needs to suggest names, from the compiler's own tables.
+fn words() -> String {
+    fn show(t: &hir::Ty) -> String {
+        match t {
+            hir::Ty::Str => "str".into(),
+            hir::Ty::Bool => "bool".into(),
+            hir::Ty::Float(_) => "float".into(),
+            hir::Ty::List(t) => format!("[{}]", show(t)),
+            hir::Ty::Option(t) => format!("Option[{}]", show(t)),
+            hir::Ty::Result(t) if **t == hir::Ty::Nothing => "Result".into(),
+            hir::Ty::Result(t) => format!("Result[{}]", show(t)),
+            _ => "int".into(),
+        }
+    }
+    let list = |v: Vec<String>| format!("[{}]", v.join(","));
+    let quote = |s: &str| format!("\"{s}\"");
+    // Those starting with view_ are what `app` turns into, not for programs.
+    let functions = builtins::NATIVES.iter().filter(|n| !n.name.starts_with("view_")).map(|n| {
+        let ret = if n.ret == hir::Ty::Nothing { "null".into() } else { quote(&show(&n.ret)) };
+        format!(r#"{{"name":"{}","params":{},"returns":{ret}}}"#, n.name, list(n.params.iter().map(|p| quote(&show(p))).collect()))
+    }).collect();
+    let general = check::BUILTINS.iter().chain(check::MAP_OPS).map(|n| quote(n)).collect();
+    format!(r#"{{"version":"{}","functions":{},"general":{},{}}}"#, env!("CARGO_PKG_VERSION"), list(functions), list(general), ui::words())
+}
+
 fn unpack_fonts(bundles: &mut [(String, PathBuf)], temp: &Path) -> Result<(), String> {
     // Programs read plain font files, so packed ones are unpacked here.
     for (i, (name, path)) in bundles.iter_mut().enumerate() {
@@ -439,9 +476,10 @@ fn unpack_fonts(bundles: &mut [(String, PathBuf)], temp: &Path) -> Result<(), St
 
 /// The Windows libraries that a program's features need.
 fn system_libs(code: &str) -> Vec<&'static str> {
-    let table: [(&str, &[&str]); 6] = [
+    let table: [(&str, &[&str]); 8] = [
         ("NET", &["-lws2_32"]), ("DRAW", &["-lgdiplus"]), ("SURFACE", &["-lmsimg32"]), ("VIEW", &["-luser32", "-lgdi32", "-ladvapi32"]),
         ("IMAGES", &["-lwindowscodecs", "-lole32", "-lcomdlg32", "-luuid"]), ("UI", &["-luser32", "-lgdi32", "-lwinmm"]),
+        ("SOUND", &["-lole32"]), ("PICK", &["-lole32", "-luser32"]),
     ];
     table.iter().filter(|(flag, _)| code.contains(&format!("#define REV_{flag}\n"))).flat_map(|t| t.1).copied().collect()
 }

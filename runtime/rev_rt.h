@@ -9,16 +9,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
 #ifdef REV_NET
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
-#if defined(REV_UI) || defined(REV_COMPUTE) || defined(REV_VIEW)
+#if defined(REV_UI) || defined(REV_SOUND) || defined(REV_PICK) || defined(REV_COMPUTE) || defined(REV_VIEW)
 #include <windows.h>
 #include <mmsystem.h>
 #endif
+#include <direct.h>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -250,7 +252,7 @@ static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool i
  * holds the error message instead when they return false. */
 
 #ifdef _WIN32
-#if !defined(REV_NET) && !defined(REV_UI) && !defined(REV_COMPUTE) && !defined(REV_VIEW)
+#if !defined(REV_NET) && !defined(REV_UI) && !defined(REV_SOUND) && !defined(REV_PICK) && !defined(REV_COMPUTE) && !defined(REV_VIEW)
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
 __declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
@@ -364,25 +366,49 @@ REV_API bool rev_file_error(rev_str *out, const char *doing, rev_str path, const
     rev_put(out, why, (int64_t)strlen(why));
     return false;
 }
-REV_API FILE *rev_open(rev_str path, bool write) {
-    int64_t plen = rev_str_len(path);
-    const char *pptr = rev_str_ptr(&path);
-    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) {
-        errno = ENOENT;
-        return NULL;
-    }
-    char *name = malloc((size_t)plen + 1);
-    if (!name) rev_panic_memory();
-    memcpy(name, pptr, (size_t)plen);
-    name[plen] = 0;
 #ifdef _WIN32
-    wchar_t *wide = malloc(((size_t)plen + 1) * sizeof *wide);
-    if (!wide) rev_panic_memory();
-    MultiByteToWideChar(65001, 0, name, -1, wide, (int)plen + 1);
-    FILE *f = _wfopen(wide, write ? L"wb" : L"rb");
-    free(wide);
+/* Windows' own form of a path; NULL if it cannot be one. Free it with free(). */
+REV_API wchar_t *rev_wide(rev_str s) {
+    int64_t n = rev_str_len(s);
+    const char *p = rev_str_ptr(&s);
+    if (n == 0 || memchr(p, 0, (size_t)n) || n > 1 << 20) { errno = ENOENT; return NULL; }
+    wchar_t *w = malloc(((size_t)n + 1) * sizeof *w);
+    if (!w) rev_panic_memory();
+    w[MultiByteToWideChar(65001, 0, p, (int)n, w, (int)n)] = 0;
+    return w;
+}
+REV_API rev_str rev_narrow(const wchar_t *w) {
+    int n = WideCharToMultiByte(65001, 0, w, -1, NULL, 0, NULL, NULL);
+    char *p = malloc(n > 0 ? (size_t)n : 1);
+    if (!p) rev_panic_memory();
+    WideCharToMultiByte(65001, 0, w, -1, p, n, NULL, NULL);
+    rev_str s = rev_copy(p, n > 0 ? n - 1 : 0);
+    free(p);
+    return s;
+}
+#define rev_path rev_wide
+typedef wchar_t rev_char;
 #else
-    FILE *f = fopen(name, write ? "wb" : "rb");
+typedef char rev_char;
+REV_API char *rev_path(rev_str s) {
+    int64_t n = rev_str_len(s);
+    const char *p = rev_str_ptr(&s);
+    if (n == 0 || memchr(p, 0, (size_t)n) || n > 1 << 20) { errno = ENOENT; return NULL; }
+    char *c = malloc((size_t)n + 1);
+    if (!c) rev_panic_memory();
+    memcpy(c, p, (size_t)n);
+    c[n] = 0;
+    return c;
+}
+#endif
+/* how: r, w or a */
+REV_API FILE *rev_open(rev_str path, char how) {
+    rev_char *name = rev_path(path);
+    if (!name) return NULL;
+#ifdef _WIN32
+    FILE *f = _wfopen(name, how == 'w' ? L"wb" : how == 'a' ? L"ab" : L"rb");
+#else
+    FILE *f = fopen(name, how == 'w' ? "wb" : how == 'a' ? "ab" : "rb");
 #endif
     int why = errno;
     free(name);
@@ -390,7 +416,7 @@ REV_API FILE *rev_open(rev_str path, bool write) {
     return f;
 }
 REV_API bool rev_read_file(rev_str path, rev_str *out, int line, int col) {
-    FILE *f = rev_open(path, false);
+    FILE *f = rev_open(path, 'r');
     if (!f) return rev_file_error(out, "cannot open ", path, strerror(errno));
     char buf[16384];
     size_t n;
@@ -402,7 +428,7 @@ REV_API bool rev_read_file(rev_str path, rev_str *out, int line, int col) {
     return true;
 }
 REV_API bool rev_write_file(rev_str path, rev_str text, rev_str *out, int line, int col) {
-    FILE *f = rev_open(path, true);
+    FILE *f = rev_open(path, 'w');
     if (!f) return rev_file_error(out, "cannot open ", path, strerror(errno));
     int64_t tlen = rev_str_len(text);
     bool ok = tlen == 0 || fwrite(rev_str_ptr(&text), 1, (size_t)tlen, f) == (size_t)tlen;
@@ -412,7 +438,7 @@ REV_API bool rev_write_file(rev_str path, rev_str text, rev_str *out, int line, 
 }
 /* True unless the system says there is no such file. */
 REV_API bool rev_file_exists(rev_str path, int line, int col) {
-    FILE *f = rev_open(path, false);
+    FILE *f = rev_open(path, 'r');
     if (f) fclose(f);
     return f || errno != ENOENT;
 }
@@ -430,49 +456,95 @@ REV_API int64_t rev_time_ns(int line, int col) {
 }
 REV_API bool rev_file_append(rev_str path, rev_str text, rev_str *out, int line, int col) {
     (void)line; (void)col;
-    int64_t plen = rev_str_len(path);
-    const char *pptr = rev_str_ptr(&path);
-    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) return rev_file_error(out, "cannot open ", path, "invalid path");
-    char *name = (char *)malloc((size_t)plen + 1);
-    if (!name) rev_panic_memory();
-    memcpy(name, pptr, (size_t)plen); name[plen] = 0;
-    FILE *f = fopen(name, "ab");
-    int why = errno;
-    free(name);
-    if (!f) return rev_file_error(out, "cannot open ", path, strerror(why));
+    FILE *f = rev_open(path, 'a');
+    if (!f) return rev_file_error(out, "cannot open ", path, strerror(errno));
     int64_t tlen = rev_str_len(text);
     bool ok = tlen == 0 || fwrite(rev_str_ptr(&text), 1, (size_t)tlen, f) == (size_t)tlen;
-    why = errno;
+    int why = errno;
     if (fclose(f) != 0 && ok) { ok = false; why = errno; }
     return ok || rev_file_error(out, "cannot write ", path, strerror(why));
 }
 REV_API bool rev_file_delete(rev_str path, rev_str *out, int line, int col) {
     (void)line; (void)col;
-    int64_t plen = rev_str_len(path);
-    const char *pptr = rev_str_ptr(&path);
-    if (plen == 0 || memchr(pptr, 0, (size_t)plen) || plen > 1 << 20) return rev_file_error(out, "cannot delete ", path, "invalid path");
-    char *name = (char *)malloc((size_t)plen + 1);
-    if (!name) rev_panic_memory();
-    memcpy(name, pptr, (size_t)plen); name[plen] = 0;
-    int rc = remove(name);
+    rev_char *name = rev_path(path);
+    int rc = -1;
+#ifdef _WIN32
+    if (name) rc = _wremove(name);
+#else
+    if (name) rc = remove(name);
+#endif
     int why = errno;
     free(name);
     return rc == 0 || rev_file_error(out, "cannot delete ", path, strerror(why));
 }
+/* Folders in between are made too. One that is already there is fine. */
+REV_API bool rev_make_dir(rev_str path, rev_str *out, int line, int col) {
+    (void)line; (void)col;
+    rev_char *name = rev_path(path);
+    int rc = -1;
+    for (rev_char *c = name; c; c++) {
+        bool end = !*c, cut = c != name && (*c == '/' || (*c == '\\' && sizeof(rev_char) > 1));
+        if (!end && !cut) continue;
+        rev_char was = *c;
+        *c = 0;
+#ifdef _WIN32
+        struct _stat64 s;
+        rc = _wmkdir(name);
+        /* The start of a path, such as C:, cannot be made. Only the end counts. */
+        if (rc && end && errno == EEXIST && !_wstat64(name, &s) && (s.st_mode & _S_IFDIR)) rc = 0;
+#else
+        struct stat s;
+        rc = mkdir(name, 0777);
+        if (rc && end && errno == EEXIST && !stat(name, &s) && S_ISDIR(s.st_mode)) rc = 0;
+#endif
+        *c = was;
+        if (end) break;
+    }
+    int why = errno;
+    free(name);
+    return rc == 0 || rev_file_error(out, "cannot make ", path, strerror(why));
+}
+REV_API bool rev_is_dir(rev_str path, int line, int col) {
+    (void)line; (void)col;
+    rev_char *name = rev_path(path);
+    bool yes = false;
+    if (name) {
+#ifdef _WIN32
+        struct _stat64 s;
+        yes = !_wstat64(name, &s) && (s.st_mode & _S_IFDIR);
+#else
+        struct stat s;
+        yes = !stat(name, &s) && S_ISDIR(s.st_mode);
+#endif
+    }
+    free(name);
+    return yes;
+}
 REV_API bool rev_list_dir(rev_str path, L_rev_str *out_list, rev_str *err_out, int line, int col) {
     (void)line; (void)col;
-    char *p = rev_to_cstr(path);
-    DIR *d = opendir(p[0] ? p : ".");
-    int why = errno;
-    rev_free(p, rev_str_len(path) + 1, 1);
-    if (!d) return rev_file_error(err_out, "cannot list ", path, strerror(why));
+    rev_str here = rev_copy(".", 1);
+    rev_char *name = rev_path(rev_str_len(path) ? path : here);
+    rev_drop_str(&here);
     L_rev_str list = {0};
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        rev_add_str(&list, rev_copy(ent->d_name, (int64_t)strlen(ent->d_name)));
+#ifdef _WIN32
+    _WDIR *d = name ? _wopendir(name) : NULL;
+    int why = errno;
+    free(name);
+    if (!d) return rev_file_error(err_out, "cannot list ", path, strerror(why));
+    for (struct _wdirent *e; (e = _wreaddir(d));)
+        if (wcscmp(e->d_name, L".") && wcscmp(e->d_name, L"..")) rev_add_str(&list, rev_narrow(e->d_name));
+    _wclosedir(d);
+#else
+    DIR *d = name ? opendir(name) : NULL;
+    int why = errno;
+    free(name);
+    if (!d) return rev_file_error(err_out, "cannot list ", path, strerror(why));
+    for (struct dirent *e; (e = readdir(d));) {
+        int64_t n = (int64_t)strlen(e->d_name);
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && rev_is_utf8((unsigned char *)e->d_name, n)) rev_add_str(&list, rev_copy(e->d_name, n));
     }
     closedir(d);
+#endif
     *out_list = list;
     return true;
 }
@@ -510,6 +582,28 @@ REV_API rev_str rev_to_hex(int64_t v, int line, int col) {
     } while (u);
     return rev_copy(buf + i, 16 - i);
 }
+/* An environment value as UTF-8, or NULL. The caller frees it. */
+REV_FN char *rev_env_text(const char *key) {
+#ifdef _WIN32
+    rev_str k = rev_copy(key, (int64_t)strlen(key));
+    wchar_t *w = rev_wide(k);
+    const wchar_t *v = w ? _wgetenv(w) : NULL;
+    free(w);
+    rev_drop_str(&k);
+    if (!v) return NULL;
+    rev_str u = rev_narrow(v);
+    size_t n = (size_t)rev_str_len(u);
+    char *t = (char *)malloc(n + 1);
+    if (!t) rev_panic_memory();
+    memcpy(t, rev_str_ptr(&u), n);
+    t[n] = 0;
+    rev_drop_str(&u);
+    return t;
+#else
+    const char *v = getenv(key);
+    return v ? strdup(v) : NULL;
+#endif
+}
 REV_API bool rev_env(rev_str key, rev_str *out, int line, int col) {
     int64_t n = rev_str_len(key);
     if (n <= 0 || memchr(rev_str_ptr(&key), 0, (size_t)n)) return false;
@@ -517,10 +611,11 @@ REV_API bool rev_env(rev_str key, rev_str *out, int line, int col) {
     if (!k) rev_panic_memory();
     memcpy(k, rev_str_ptr(&key), (size_t)n);
     k[n] = 0;
-    const char *v = getenv(k);
+    char *v = rev_env_text(k);
     free(k);
     if (!v) return false;
     *out = rev_copy(v, (int64_t)strlen(v));
+    free(v);
     return true;
 }
 REV_API void rev_sleep_ms(int64_t ms, int line, int col) {
@@ -959,7 +1054,7 @@ REV_API bool rev_http_reply(int64_t sock, int64_t status, rev_str ctype, rev_str
     return ok;
 }
 REV_API bool rev_http_send_file(int64_t sock, rev_str path, rev_str ctype, int64_t *out_n, rev_str *err_out, int line, int col) {
-    FILE *f = rev_open(path, false);
+    FILE *f = rev_open(path, 'r');
     if (!f) return rev_file_error(err_out, "cannot open ", path, strerror(errno));
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -1382,30 +1477,6 @@ REV_API int64_t rev_ui_poll(int line, int col) {
         return (int64_t)ev;
     }
     return 0;
-}
-REV_API bool rev_audio_play(rev_str path, int line, int col) {
-    (void)line; (void)col;
-    mciSendStringW(L"close rev_audio", NULL, 0, NULL);
-    wchar_t *wp = rev_to_wide(path);
-    size_t cmd_len = wcslen(wp) + 64;
-    wchar_t *cmd = (wchar_t *)rev_alloc((int64_t)cmd_len, sizeof(wchar_t));
-    _snwprintf(cmd, cmd_len, L"open \"%s\" alias rev_audio", wp);
-    MCIERROR err = mciSendStringW(cmd, NULL, 0, NULL);
-    rev_free(cmd, (int64_t)cmd_len, sizeof(wchar_t));
-    rev_free(wp, (int64_t)wcslen(wp) + 1, sizeof(wchar_t));
-    if (err != 0) return false;
-    return mciSendStringW(L"play rev_audio", NULL, 0, NULL) == 0;
-}
-REV_API void rev_audio_pause(int line, int col) { (void)line; (void)col; mciSendStringW(L"pause rev_audio", NULL, 0, NULL); }
-REV_API void rev_audio_resume(int line, int col) { (void)line; (void)col; mciSendStringW(L"resume rev_audio", NULL, 0, NULL); }
-REV_API void rev_audio_stop(int line, int col) { (void)line; (void)col; mciSendStringW(L"close rev_audio", NULL, 0, NULL); }
-REV_API void rev_audio_volume(int64_t pct, int line, int col) {
-    (void)line; (void)col;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    wchar_t cmd[64];
-    _snwprintf(cmd, 64, L"setaudio rev_audio volume to %d", (int)(pct * 10));
-    mciSendStringW(cmd, NULL, 0, NULL);
 }
 REV_API void rev_ui_app_window(rev_str title, rev_str url, int64_t w, int64_t h, int line, int col) {
     (void)title; (void)line; (void)col;

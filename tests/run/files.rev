@@ -1,0 +1,26 @@
+# Files and folders with names in any language.
+fn show(r: Result) {
+    match r {
+        ok { }
+        error(why) { print("failed:", why) }
+    }
+}
+fn main() {
+    let base = env("TEMP").get_or(env("TMPDIR").get_or("/tmp")) + "/rev-é-Жук-夜{time_ns()}"
+    show(make_dir(base + "/one/two"))
+    show(make_dir(base + "/one/two"))
+    print(is_dir(base), is_dir(base + "/one/two"), is_dir(base + "/none"))
+    let file = base + "/one/né 夜.txt"
+    show(write_file(file, "a"))
+    show(file_append(file, "b"))
+    print(read_file(file).get_or("?"), file_exists(file), is_dir(file))
+    var names = list_dir(base + "/one").get_or([])
+    names.sort()
+    print(join(names, ","))
+    show(file_delete(file))
+    print(file_exists(file), join(list_dir(base + "/one").get_or([]), ","))
+}
+# expect: true true false
+# expect: ab true false
+# expect: né 夜.txt,two
+# expect: false two

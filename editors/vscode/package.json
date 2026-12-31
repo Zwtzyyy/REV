@@ -1,42 +1,68 @@
 {
   "name": "rev-language",
-  "displayName": "REV Language",
-  "version": "0.1.0",
+  "displayName": "REV",
+  "description": "Errors as you type, suggestions, one-click run and a live picture of your app for the REV language.",
+  "version": "0.2.0",
   "publisher": "Zwtzy",
   "license": "MIT",
-  "engines": {
-    "vscode": "^1.85.0"
+  "repository": { "type": "git", "url": "https://github.com/Zwtzyyy/REV.git", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Snippets", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:rev"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": "limited", "description": "Without trust only colours and snippets work, as the rest runs the REV compiler." },
+    "virtualWorkspaces": false
   },
-  "categories": [
-    "Programming Languages",
-    "Snippets"
-  ],
   "contributes": {
     "languages": [
-      {
-        "id": "rev",
-        "aliases": [
-          "REV",
-          "rev"
-        ],
-        "extensions": [
-          ".rev"
-        ],
-        "configuration": "./language.json"
-      }
+      { "id": "rev", "aliases": ["REV", "rev"], "extensions": [".rev"], "configuration": "./language.json" }
     ],
     "grammars": [
-      {
-        "language": "rev",
-        "scopeName": "source.rev",
-        "path": "./rev.tmLanguage.json"
-      }
+      { "language": "rev", "scopeName": "source.rev", "path": "./rev.tmLanguage.json" }
     ],
     "snippets": [
-      {
-        "language": "rev",
-        "path": "./snippets.json"
+      { "language": "rev", "path": "./snippets.json" }
+    ],
+    "commands": [
+      { "command": "rev.run", "title": "Run", "category": "REV", "icon": "$(play)" },
+      { "command": "rev.test", "title": "Test", "category": "REV", "icon": "$(beaker)" },
+      { "command": "rev.build", "title": "Build an exe", "category": "REV", "icon": "$(package)" },
+      { "command": "rev.preview", "title": "Show a picture of the app", "category": "REV", "icon": "$(open-preview)" },
+      { "command": "rev.new", "title": "New app", "category": "REV" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "rev.run", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "rev.test", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@2" },
+        { "command": "rev.build", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@3" }
+      ],
+      "editor/title": [
+        { "command": "rev.preview", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "navigation" }
+      ],
+      "commandPalette": [
+        { "command": "rev.run", "when": "editorLangId == rev" },
+        { "command": "rev.test", "when": "editorLangId == rev" },
+        { "command": "rev.build", "when": "editorLangId == rev" },
+        { "command": "rev.preview", "when": "editorLangId == rev" }
+      ]
+    },
+    "taskDefinitions": [
+      { "type": "rev", "required": ["command"], "properties": { "command": { "type": "string" } } }
+    ],
+    "keybindings": [
+      { "command": "rev.run", "key": "ctrl+f5", "when": "editorLangId == rev" }
+    ],
+    "configuration": {
+      "title": "REV",
+      "properties": {
+        "rev.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Where `rev` is. If empty, it is looked for on PATH and then in `target/release` of the open folder."
+        }
       }
-    ]
+    }
   }
 }

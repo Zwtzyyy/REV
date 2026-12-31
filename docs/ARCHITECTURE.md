@@ -18,6 +18,7 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `runtime/font.h` | reads TrueType, OpenType, variable and colour fonts |
 | `runtime/shape.h` | text: picks fonts, joins and orders letters, breaks lines |
 | `runtime/decode.h` | PNG and JPEG, a row at a time |
+| `runtime/sound.h`, `runtime/tags.h`, `runtime/pick.h` | playing songs, reading their tags and covers, choosing a folder |
 | `src/starter.rev` | the app that `rev new --app` makes |
 | `tools/portable.py` | packs REV with the parts of GCC it needs |
 | `src/font.rs` | unpacks WOFF and WOFF2 while building |

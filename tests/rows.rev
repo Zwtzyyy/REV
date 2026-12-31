@@ -1,0 +1,17 @@
+# A list of ten thousand rows; see tests/view.rs.
+fn main() {
+    var picked = -1
+    var made = 0
+    app("Rows", width: 300, height: 400, pad: 10, gap: 10) {
+        made = 0
+        scroll(key: "list", gap: 4, pad_y: 6) {
+            text("Head", height: 30)
+            for i in rows(10000, height: 36) {
+                made += 1
+                button("row {i}") { on click { picked = i } }
+            }
+            text("Foot", height: 30)
+        }
+        text("picked {picked}, made {made}", key: "state", height: 20)
+    }
+}

@@ -54,6 +54,11 @@ typedef struct rvw_node {
     float in_w, out_w, out_h;
     double at, lo, hi, step; /* slider */
     float scroll, scroll_goal, inner;
+    /* `rows`: how many, how far apart, where they start, which exist and which one is being made. */
+    float row_h, row_each, row_y;
+    int64_t row_count, row_from, row_to, row_now;
+    uint32_t row_run;
+    bool looped; /* a loop moved it last time */
     rvp_mat world;
     rvw_shape *shapes;
     int shape_len, shape_cap;
@@ -82,7 +87,8 @@ static struct {
     uint32_t *bits;
     int pw, ph;
     float dpi;
-    rvw_node *bucket[1024], *all, *root, *top, *active, *focus;
+    rvw_node *bucket[1024], *all, *root, *top, *active, *focus, *bar;
+    float bar_at;
     bool open, closed, started, shown, dirty, again, live, paint, instant, by_key, calm, inside, sync;
     uint32_t run, lay;
     rvw_area gone;
@@ -181,6 +187,7 @@ static rvw_node *rvw_find(uint64_t id) {
 static void rvw_picture_free(rvw_node *n);
 static void rvw_free(rvw_node *n) {
     rvw_join(&V.gone, n->drawn);
+    if (V.bar == n) V.bar = NULL;
     if (V.active == n) V.active = NULL;
     if (V.focus == n) { V.focus = NULL; if (V.edit) ShowWindow(V.edit, SW_HIDE); }
     rvt_free(n->type);
@@ -300,6 +307,7 @@ static void rvw_enter(int kind, uint64_t id, wchar_t *text) {
     if (kind == IS_IMAGE && n->kind == kind && n->shown && n->num[P_FADE] > 0 && wcscmp(n->text, text)) rvw_fade(n);
     n->kind = kind; n->run = V.run; n->dups = 0; n->want = 0; n->set = 0;
     n->kid = n->last = n->next = NULL;
+    n->row_count = n->row_now = 0;
     n->up = V.top;
     if (n->shape_len) n->changed = true;
     n->shape_len = 0;
@@ -517,6 +525,7 @@ static void rvw_children(rvw_node *n, float w, float h) {
             y += kh + gap;
         }
         if (scrolls) {
+            for (rvw_node *k = n->kid; n->row_count > 0 && k; k = k->next) if (k->kind == IS_GAP && k->num[P_COLS] == 1) n->row_y = k->goal[L_BY];
             float inner = fmaxf(0, sum - ih);
             if (inner != n->inner) n->changed = true;
             n->inner = inner;
@@ -630,6 +639,7 @@ static void rvw_aim(void) {
     V.paint = true;
 }
 /* Moves everything to where it is now. True if anything is still going. */
+static void rvw_rows_seen(rvw_node *n, int more, int64_t *from, int64_t *to);
 static bool rvw_step(double now) {
     bool busy = false;
     for (rvw_node *n = V.all; n; n = n->all) {
@@ -648,13 +658,18 @@ static bool rvw_step(double now) {
             t = rvw_ease(t, n->loop_ease);
             for (int i = 0; i < L_LOOK; i++) if (l->set & V_BIT(i)) n->show[i] += (l->v[i] - n->show[i]) * t;
             if ((l->set & V_BIT(L_FILL)) && !(n->base.set & V_BIT(L_TO))) memcpy(n->show + L_TO, n->show + L_FILL, 16);
-            busy = n->changed = true;
-        }
+            busy = n->changed = n->looped = true;
+        } else if (n->looped) { n->looped = false; n->changed = true; }
         if (n->scroll != n->scroll_goal) {
             n->changed = true;
             float d = n->scroll_goal - n->scroll;
             n->scroll = fabsf(d) < .5f || V.calm ? n->scroll_goal : n->scroll + d * .28f;
             busy = true;
+        }
+        if (n->row_count > 0) {
+            int64_t from, to;
+            rvw_rows_seen(n, 0, &from, &to);
+            if (from < n->row_from || to > n->row_to) V.again = true;
         }
     }
     if (rvw_reap()) busy = true;
@@ -738,7 +753,7 @@ static void rvw_draw(rvw_node *n, float alpha, rvw_area want) {
         float top = n->kind == IS_TEXT || rvw_tall(n) ? py : (h - n->type->high * lines) / 2;
         bool hint = n->kind == IS_FIELD && !(n->value && *n->value);
         bool typing = n->kind == IS_FIELD && V.focus == n && V.edit && IsWindowVisible(V.edit);
-        if (!typing) rvt_draw(n->type, px, top, room, n->kind == IS_BUTTON ? 2 : (int)n->num[P_ALIGN], lines, n->world, rvp_color(rvw_color(n), alpha * (hint ? .45f : 1)));
+        if (!typing) rvt_draw(n->type, px, top, room, n->kind == IS_BUTTON ? (n->num[P_JUSTIFY] == 1 || n->num[P_JUSTIFY] == 3 ? (int)n->num[P_JUSTIFY] : 2) : (int)n->num[P_ALIGN], lines, n->world, rvp_color(rvw_color(n), alpha * (hint ? .45f : 1)));
     }
     bool clips = n->kind == IS_SCROLL || n->kind == IS_CANVAS;
     rvp_rect was = rvp.clip;
@@ -898,6 +913,18 @@ static void rvw_layout(void) {
     rvw_measure(V.root, w);
     rvw_place(V.root, 0, 0, w, h);
     rvw_aim();
+}
+
+/* Which rows can be seen, and `more` on both sides, also on the way to where it is scrolling. */
+static void rvw_rows_seen(rvw_node *n, int more, int64_t *from, int64_t *to) {
+    float view = n->goal[L_BH] > 0 ? n->goal[L_BH] : V.ph / V.dpi;
+    /* A long jump starts close to where it ends, so that the rows between are not all made. */
+    float leap = view * 2;
+    if (fabsf(n->scroll_goal - n->scroll) > leap) { n->scroll = n->scroll_goal + (n->scroll > n->scroll_goal ? leap : -leap); n->changed = true; }
+    float lo = fminf(n->scroll, n->scroll_goal) - n->row_y, hi = fmaxf(n->scroll, n->scroll_goal) - n->row_y + view;
+    int64_t a = (int64_t)floorf(lo / n->row_each) - more, b = (int64_t)ceilf(hi / n->row_each) + more;
+    *from = a < 0 ? 0 : a > n->row_count ? n->row_count : a;
+    *to = b < *from ? *from : b > n->row_count ? n->row_count : b;
 }
 
 /* ---- pointer, focus and keys ---- */
@@ -1067,6 +1094,24 @@ static bool rvw_slide_key(const char *key) {
     if (n->want & V_BIT(EV_DROP)) rvw_push(EV_DROP, n->id, NULL);
     return true;
 }
+/* Takes hold of a scroll bar, if the pointer is on one. */
+static bool rvw_bar(void) {
+    rvw_node *n = rvw_pick(V.mx, V.my);
+    float x, y;
+    while (n && !(n->kind == IS_SCROLL && n->inner > 1)) n = n->up;
+    if (!n || !rvw_back(n, V.mx, V.my, &x, &y) || x < n->show[L_BW] - 12) return false;
+    float h = n->show[L_BH], bar = fmaxf(28, h * h / (h + n->inner)), at = (h - bar - 6) * n->scroll / n->inner + 3;
+    V.bar = n;
+    V.bar_at = y >= at && y <= at + bar ? y - at : bar / 2;
+    return true;
+}
+static void rvw_bar_move(void) {
+    rvw_node *n = V.bar;
+    float x, y, h = n->show[L_BH], bar = fmaxf(28, h * h / (h + n->inner));
+    if (!rvw_back(n, V.mx, V.my, &x, &y) || h - bar - 6 < 1) return;
+    n->scroll = n->scroll_goal = fminf(fmaxf((y - V.bar_at - 3) / (h - bar - 6), 0), 1) * n->inner;
+    n->changed = V.paint = true;
+}
 static rvw_node *rvw_press(void) {
     rvw_node *n = rvw_target(rvw_hover());
     V.active = n;
@@ -1118,8 +1163,9 @@ static void rvw_key(WPARAM k) {
     static const struct { int vk; const char *name; } names[] = {
         {VK_SPACE, "space"}, {VK_RETURN, "enter"}, {VK_ESCAPE, "escape"}, {VK_LEFT, "left"}, {VK_RIGHT, "right"}, {VK_UP, "up"},
         {VK_DOWN, "down"}, {VK_DELETE, "delete"}, {VK_BACK, "backspace"}, {VK_HOME, "home"}, {VK_END, "end"},
-        {VK_PRIOR, "pageup"}, {VK_NEXT, "pagedown"}};
-    char base[12] = "", full[32];
+        {VK_PRIOR, "pageup"}, {VK_NEXT, "pagedown"},
+        {VK_MEDIA_PLAY_PAUSE, "media_play"}, {VK_MEDIA_NEXT_TRACK, "media_next"}, {VK_MEDIA_PREV_TRACK, "media_previous"}, {VK_MEDIA_STOP, "media_stop"}};
+    char base[16] = "", full[32];
     if ((k >= 'A' && k <= 'Z') || (k >= '0' && k <= '9')) snprintf(base, sizeof base, "%c", k >= 'A' ? (char)k + 32 : (char)k);
     if (k >= VK_F1 && k <= VK_F12) snprintf(base, sizeof base, "f%d", (int)(k - VK_F1 + 1));
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (names[i].vk == (int)k) snprintf(base, sizeof base, "%s", names[i].name);
@@ -1237,6 +1283,7 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (!V.inside) TrackMouseEvent(&track);
         V.inside = true;
         V.mx = (float)GET_X_LPARAM(lp); V.my = (float)GET_Y_LPARAM(lp);
+        if (V.bar) { rvw_bar_move(); return 0; }
         rvw_hover();
         rvw_drag();
         return 0;
@@ -1258,6 +1305,7 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         V.inside = true;
         V.mx = (float)GET_X_LPARAM(lp); V.my = (float)GET_Y_LPARAM(lp);
         SetCapture(w);
+        if (rvw_bar()) { rvw_bar_move(); return 0; }
         rvw_node *n = rvw_press();
         if (n && n->kind == IS_FIELD && V.edit) {
             POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -1271,6 +1319,7 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONUP: {
+        if (V.bar) { V.bar = NULL; ReleaseCapture(); return 0; }
         rvw_node *n = V.active;
         V.active = NULL;
         ReleaseCapture();
@@ -1280,6 +1329,7 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CAPTURECHANGED:
+        V.bar = NULL;
         if (V.active) {
             rvw_node *n = V.active;
             V.active = NULL;
@@ -1406,7 +1456,7 @@ static void rvw_shot(const char *path) {
     for (uint32_t i = 0; i < raw; i++) { a = (a + line[i]) % 65521; b = (b + a) % 65521; }
     rvw_be32(p, b << 16 | a); p += 4;
     wchar_t wide[1024];
-    MultiByteToWideChar(CP_ACP, 0, path, -1, wide, 1024);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1024);
     FILE *f = _wfopen(wide, L"wb");
     if (!f) { fprintf(stderr, "inspect: cannot write %s\n", path); exit(2); }
     rvw_be32(head, V.pw); rvw_be32(head + 4, V.ph); head[8] = 8; head[9] = 2;
@@ -1416,7 +1466,7 @@ static void rvw_shot(const char *path) {
 }
 /* Runs the next step. False when there are none left. */
 static bool rvw_next_step(void) {
-    if (!rvw_script) { const char *s = getenv("REV_INSPECT_STEPS"); rvw_script = _strdup(s ? s : ""); }
+    if (!rvw_script) { rvw_script = rev_env_text("REV_INSPECT_STEPS"); if (!rvw_script) rvw_script = _strdup(""); }
     static char *at;
     if (!at) at = rvw_script;
     if (!*at) return false;
@@ -1431,7 +1481,7 @@ static bool rvw_next_step(void) {
     char *arg = strchr(at, ' ');
     if (arg) *arg++ = 0; else arg = "";
     wchar_t want[512];
-    MultiByteToWideChar(CP_ACP, 0, arg, -1, want, 512);
+    MultiByteToWideChar(CP_UTF8, 0, arg, -1, want, 512);
     rvw_rest = 0;
     if (!strcmp(at, "wait")) rvw_rest = atof(arg);
     if (!strcmp(at, "key") && !rvw_slide_key(arg)) rvw_push(EV_KEY, 0, arg);
@@ -1445,6 +1495,14 @@ static bool rvw_next_step(void) {
         rvw_node *hit = rvw_hover();
         if (*at == 'c' ? rvw_target(hit) != n : !n->hot) { fprintf(stderr, "inspect: \"%s\" is covered or out of view\n", arg); exit(2); }
         if (*at == 'c') { rvw_focus(n, false); if (n->kind != IS_FIELD) rvw_push(EV_CLICK, n->id, NULL); }
+    }
+    if (!strcmp(at, "scroll")) {
+        wchar_t *by = wcsrchr(want, '=');
+        rvw_node *n = by ? (*by = 0, rvw_named(V.root, want, false)) : NULL;
+        while (n && n->kind != IS_SCROLL) n = n->up;
+        if (!n) { fprintf(stderr, "inspect: scrolling is written as name=distance, with something in a `scroll`\n"); exit(2); }
+        n->scroll_goal = fminf(fmaxf(n->scroll_goal + (float)wcstod(by + 1, NULL), 0), n->inner);
+        rvw_rest = 600;
     }
     bool right = !strcmp(at, "right-click"), twice = !strcmp(at, "double-click");
     if (right || twice || !strcmp(at, "drag")) {
@@ -1640,7 +1698,7 @@ REV_API bool rev_view_frame(int line, int col) {
         if (fired || V.again) break;
 #ifdef REV_INSPECT
         if (rvw_rest <= 0 && !rvw_next_step()) {
-            const char *shot = getenv("REV_INSPECT_SHOT");
+            char *shot = rev_env_text("REV_INSPECT_SHOT");
             rvw_step(now);
             rvw_paint();
             fflush(stdout);
@@ -1679,11 +1737,40 @@ static rvw_node *rvw_here(int line, int col) {
     if (!V.top) rev_panic("this view is not being shown by an app", line, col);
     return V.top;
 }
+REV_API int64_t rev_view_rows(int64_t count, double height, int line, int col) {
+    rvw_node *n = rvw_here(line, col);
+    if (n->kind != IS_SCROLL) rev_panic("`rows` belongs directly inside a `scroll`", line, col);
+    if (n->row_run == V.run) rev_panic("a `scroll` can have one `rows`", line, col);
+    if (count < 0 || count > 10000000 || !(height >= 1 && height <= 10000)) rev_panic("`rows` needs a count from 0 and a height from 1", line, col);
+    n->row_run = V.run;
+    n->row_count = count; n->row_h = (float)height; n->row_each = (float)height + n->num[P_GAP];
+    /* A few more than can be seen, so that a short scroll needs nothing new. */
+    rvw_rows_seen(n, 4, &n->row_from, &n->row_to);
+    /* Stands for the rows before. It has one gap after it that is not part of them. */
+    rvw_enter(IS_GAP, rvw_mix(n->id, 0x7230), _wcsdup(L""));
+    V.top->num[P_GROW] = 0; V.top->num[P_COLS] = 1;
+    V.top->num[P_H] = n->row_from * n->row_each - n->num[P_GAP]; V.top->set |= V_BIT(P_H);
+    V.top = n;
+    return n->row_from;
+}
+REV_API int64_t rev_view_rows_to(int line, int col) { return rvw_here(line, col)->row_to; }
+REV_API void rev_view_row(int64_t i, int line, int col) { rvw_here(line, col)->row_now = i + 1; }
+REV_API void rev_view_rows_end(int line, int col) {
+    rvw_node *n = rvw_here(line, col);
+    n->row_now = 0;
+    rvw_enter(IS_GAP, rvw_mix(n->id, 0x7231), _wcsdup(L""));
+    V.top->num[P_GROW] = 0;
+    V.top->num[P_H] = (n->row_count - n->row_to) * n->row_each - n->num[P_GAP]; V.top->set |= V_BIT(P_H);
+    V.top = n;
+}
 REV_API void rev_view_begin(int64_t kind, int64_t site, rev_str key, rev_str text, int line, int col) {
     uint64_t id = rvw_mix(rvw_here(line, col)->id, (uint64_t)site + 2);
+    float tall = V.top->row_now ? V.top->row_h : 0;
+    if (tall) id = rvw_mix(id, (uint64_t)V.top->row_now + 0x100000);
     const char *k = rev_str_ptr(&key);
     for (int64_t i = 0; i < rev_str_len(key); i++) id = rvw_mix(id, (uint8_t)k[i] + 300u);
     rvw_enter((int)kind, id, rvw_wide(text));
+    if (tall) { V.top->num[P_H] = tall; V.top->set |= V_BIT(P_H); }
 #ifdef REV_INSPECT
     free(V.top->name);
     V.top->name = rev_str_len(key) ? rvw_wide(key) : NULL;

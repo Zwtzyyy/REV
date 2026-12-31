@@ -135,8 +135,10 @@ fn plan(code: &Code, inspect: bool, files: &str, files_key: String) -> Option<Ve
     let com = !code.images.is_empty();
     let defs: String = code.defs.lines().filter(|l| !matches!(*l, "#define REV_VIEW" | "#define REV_TYPES") && (com || *l != "#define COBJMACROS"))
         .map(|l| format!("{l}\n")).collect();
+    // `rev inspect` gives music the simulated time of the app.
+    let time = if code.defs.contains("#define REV_SOUND_APP\n") { "double rev_app_time(int line, int col);\n" } else { "" };
     out.push(Source { fast: true, ..c(format!(
-        "{defs}{hooked}#undef REV_FN\n#define REV_FN\n#define REV_API\n{tail}\n{}\n{}\n{NO_FILES}\
+        "{defs}{hooked}#undef REV_FN\n#define REV_FN\n#define REV_API\n{tail}\n{time}{}\n{}\n{NO_FILES}\
          void rev_base_start(int argc, char **argv) {{ rev_start(argc, argv); }}\nint rev_base_finish(void) {{ return rev_finish(); }}\n\
          int rev_base_failed(rev_str why) {{ return rev_failed(why); }}\n", code.images, code.compute)) });
 
@@ -294,13 +296,18 @@ fn compile(tools: &Tools, s: &Source, object: &Path) -> bool {
     ok
 }
 
-/// Deletes what was not used for longest.
+/// Deletes what was not used for longest. Leaves what was used in the last ten
+/// minutes, as another Rev may be about to start it.
 fn prune(dir: &Path, keep: usize) {
     let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten()
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
     if all.len() > keep {
         all.sort();
-        for (_, p) in &all[..all.len() - keep] { let _ = std::fs::remove_file(p); }
+        for (_, p) in &all[..all.len() - keep] {
+            // Looks again, because it may have been used since the list was made.
+            let used = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if used.is_some_and(|t| t.as_secs() > 600) { let _ = std::fs::remove_file(p); }
+        }
     }
 }
 
@@ -341,9 +348,12 @@ pub fn build(cc: &str, ready: Option<&Path>, code: &Code, inspect: bool, link: &
     let app = apps.join(hash(&[objects.join("\n").as_bytes(), tools.id.as_bytes()]) + std::env::consts::EXE_SUFFIX);
     // A library of the user's own may have changed, so always link those again.
     if !own_libs && app.is_file() {
-        say("nothing changed");
         touch(&app);
-        return Some(app);
+        // Another Rev may have deleted it just before that.
+        if app.is_file() {
+            say("nothing changed");
+            return Some(app);
+        }
     }
     let todo: Vec<_> = sources.iter().filter(|s| !s.0.is_file()).collect();
     let (next, ok) = (AtomicUsize::new(0), AtomicBool::new(true));

@@ -1,27 +1,17 @@
 {
-  "Main": {
-    "prefix": "main",
-    "body": [
-      "fn main() {",
-      "\t$0",
-      "}"
-    ]
+  "Main": { "prefix": "main", "body": ["fn main() {", "\t$0", "}"] },
+  "App": {
+    "prefix": "app",
+    "description": "A program with a window",
+    "body": ["fn main() {", "\tapp(\"${1:Title}\", width: ${2:800}, height: ${3:600}, pad: 24, gap: 12) {", "\t\ttext(\"${4:Hello}\", size: 28)$0", "\t}", "}"]
   },
-  "Test": {
-    "prefix": "test",
-    "body": [
-      "test \"${1:description}\" {",
-      "\tassert(${2:true})",
-      "}"
-    ]
-  },
-  "Result": {
-    "prefix": "resultfn",
-    "body": [
-      "fn ${1:main}() -> Result {",
-      "\t$0",
-      "\treturn ok()",
-      "}"
-    ]
-  }
+  "View": { "prefix": "view", "description": "A function that shows elements", "body": ["view ${1:name}($2) {", "\t$0", "}"] },
+  "Style": { "prefix": "style", "description": "A named set of properties", "body": ["style ${1:name}(${2:fill: 0x202020, radius: 8}) {", "\thover(${3:fill: 0x303030})", "}"] },
+  "Button": { "prefix": "button", "body": ["button(\"${1:Label}\") {", "\ton click { $0 }", "}"] },
+  "Function": { "prefix": "fn", "body": ["fn ${1:name}($2) {", "\t$0", "}"] },
+  "Struct": { "prefix": "struct", "body": ["struct ${1:Name} {", "\t${2:field}: ${3:int}", "}"] },
+  "Test": { "prefix": "test", "body": ["test \"${1:description}\" {", "\tassert(${2:true})", "}"] },
+  "Result": { "prefix": "resultfn", "body": ["fn ${1:main}() -> Result {", "\t$0", "\treturn ok()", "}"] },
+  "Match an Option": { "prefix": "matchopt", "body": ["match ${1:value} {", "\tsome(${2:x}) { $3 }", "\tnone { $0 }", "}"] },
+  "Match a Result": { "prefix": "matchres", "body": ["match ${1:value} {", "\tok(${2:x}) { $3 }", "\terror(${4:why}) { $0 }", "}"] }
 }

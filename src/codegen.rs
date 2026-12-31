@@ -11,6 +11,7 @@ use crate::prove::{FuncProof, ProgramProof};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const RUNTIME: &str = include_str!("../runtime/rev_rt.h");
+const TAGS: &str = include_str!("../runtime/tags.h");
 
 macro_rules! line {
     ($g:expr, $($t:tt)*) => {{
@@ -56,6 +57,8 @@ struct Gen<'a> {
     draw: bool,
     web: bool,
     uses_compute: bool,
+    uses_sound: bool,
+    uses_pick: bool,
     uses_view: bool,
     uses_images: bool,
     spawn_wrappers: String,
@@ -99,7 +102,8 @@ pub struct Code {
     pub runtime: String,
     pub images: &'static str,
     pub view: String,
-    pub compute: &'static str,
+    /// What is left: drawing on the GPU, sound and dialogs.
+    pub compute: String,
     pub files: String,
     pub types: String,
     pub heads: String,
@@ -155,6 +159,8 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         draw: false,
         web: false,
         uses_compute: false,
+        uses_sound: false,
+        uses_pick: false,
         uses_view: false,
         uses_images: false,
         spawn_wrappers: String::new(),
@@ -224,16 +230,25 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
         if bodies.iter().any(|b| b.2.contains("rev_view_input(")) { defs.push_str("#define REV_TYPES\n"); }
         let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
-        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"))
+        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
     } else {
         String::new()
     };
-    let compute = if g.uses_compute {
+    let mut compute = String::new();
+    if g.uses_compute {
         defs.push_str("#define REV_COMPUTE\n");
-        include_str!("../runtime/compute.h")
-    } else {
-        ""
-    };
+        compute += include_str!("../runtime/compute.h");
+    }
+    if g.uses_sound {
+        defs.push_str("#define REV_SOUND\n");
+        if g.uses_view { defs.push_str("#define REV_SOUND_APP\n"); }
+        compute += TAGS;
+        compute += include_str!("../runtime/sound.h");
+    }
+    if g.uses_pick {
+        defs.push_str("#define REV_PICK\n");
+        compute += include_str!("../runtime/pick.h");
+    }
     Ok(Code {
         defs, runtime, images, view, compute, heads, bodies, start,
         files: src.file_names().take(2048).map(c_string).collect::<Vec<_>>().join(", "),
@@ -1324,9 +1339,9 @@ impl<'a> Gen<'a> {
                 if n.name.starts_with("ui_web_") { self.web = true; }
                 if n.name.starts_with("ui_draw_") { self.draw = true; }
                 if n.name == "ui_surface" { self.surface = true; }
-                if n.name.starts_with("ui_") || n.name.starts_with("audio_") {
-                    self.uses_ui = true;
-                }
+                if n.name.starts_with("ui_") { self.uses_ui = true; }
+                if n.name.starts_with("audio_") { self.uses_sound = true; }
+                if n.name == "pick_folder" { self.uses_pick = true; }
                 let mut list = v;
                 let (some, none) = match &e.ty {
                     Ty::Option(t) => {

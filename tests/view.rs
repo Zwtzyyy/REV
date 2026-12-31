@@ -181,3 +181,83 @@ fn text_in_many_languages() {
     assert_eq!(o.status.code(), Some(0), "{tree}");
     assert!(!tree.contains("OVERFLOWS"), "{tree}");
 }
+
+#[test]
+fn long_lists_make_only_what_is_seen() {
+    let rows = |steps: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_rev")).args(["inspect", "--checked"]).arg("tests/rows.rev").args(steps).output().unwrap();
+        let tree = String::from_utf8_lossy(&o.stderr).replace('\r', "");
+        assert_eq!(o.status.code(), Some(0), "{tree}");
+        let made: usize = tree.split("made ").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!(made < 40, "{made} rows made\n{tree}");
+        tree
+    };
+    let tree = rows(&[]);
+    // 36 high and 4 apart, between a head and a foot of 30.
+    assert!(tree.contains("button \"row 1\" at 10,90 size 280x36") && tree.contains("text \"Foot\" at 10,400050"), "{tree}");
+    let tree = rows(&["--scroll", "list=100000", "--click", "row 2500", "--scroll", "list=-100000"]);
+    assert!(tree.contains("picked 2500") && tree.contains("button \"row 0\" at 10,50"), "{tree}");
+    let tree = rows(&["--scroll", "Head=99999999"]);
+    assert!(tree.contains("\"row 9999\"") && tree.contains("text \"Foot\" at 10,324"), "{tree}");
+}
+
+#[test]
+fn songs_play_and_tell_about_themselves() {
+    // A quiet WAV file of three seconds, with tags and a cover.
+    let frame = |id: &str, d: &[u8]| [id.as_bytes(), &(d.len() as u32).to_be_bytes(), &[0, 0], d].concat();
+    let words = |s: &str| [&[1, 0xff, 0xfe][..], &s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>()].concat();
+    let body = [
+        frame("TIT2", &words("夜の港")), frame("TPE1", &words("Zoë")), frame("TALB", b"\0Tides"), frame("TRCK", b"\x004/9"),
+        frame("APIC", &[b"\0image/png\0\x03\0", &std::fs::read("tests/ramp.png").unwrap()[..]].concat()),
+    ].concat();
+    let n = body.len() as u32;
+    let mut tags = [b"ID3\x03\0\0", &[(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127][..], &body].concat();
+    if tags.len() % 2 == 1 { tags.push(0) }
+    let chunk = |id: &str, d: &[u8]| [id.as_bytes(), &(d.len() as u32).to_le_bytes(), d].concat();
+    let format = [1u16, 1, 8000, 0, 16000, 0, 2, 16].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    let inside = [b"WAVE".to_vec(), chunk("fmt ", &format), chunk("data", &vec![0; 48000]), chunk("id3 ", &tags)].concat();
+    let dir = std::env::temp_dir().join(format!("rev-sound-{}-é夜", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("夜.wav");
+    std::fs::write(&song, chunk("RIFF", &inside)).unwrap();
+    let sound = |steps: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_rev")).args(["inspect", "--checked"]).arg("tests/sound.rev").args(steps)
+            .env("REV_SONG", &song).output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\r', "");
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        (text(&o.stdout), text(&o.stderr))
+    };
+    let (out, tree) = sound(&["--pick", dir.to_str().unwrap(), "--wait", "1000", "--click", "Pause", "--wait", "1000"]);
+    let want = format!("title=夜の港\nartist=Zoë\nalbum=Tides\ntrack=4\nseconds=3\ncover=yes\nmissing false true\nfolder {}\nplay true 3.0\n", dir.display());
+    assert_eq!(out, want);
+    assert!(tree.contains("\"at 10 false false\""), "{tree}");
+    let (out, tree) = sound(&["--click", "Pause", "--click", "Seek", "--click", "Resume", "--wait", "500"]);
+    assert!(out.contains("folder none") && tree.contains("\"at 20 true false\""), "{tree}");
+    let (_, tree) = sound(&["--wait", "3500"]);
+    assert!(tree.contains("\"at 30 false true\""), "{tree}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stopping_a_loop_redraws_it() {
+    let file = std::env::temp_dir().join(format!("rev-loop-{}.rev", std::process::id()));
+    std::fs::write(&file, "fn main() {\n    var on = true\n    app(\"a\", width: 200, height: 200) {\n        stack(width: 60, height: 20, fill: 0xff0000) { if on { loop(x: 90, time: 1000) } }\n        on tick(500) { on = false }\n    }\n}\n").unwrap();
+    // Compares every partly redrawn picture with a complete one.
+    let o = Command::new(env!("CARGO_BIN_EXE_rev")).arg("inspect").arg(&file).args(["--wait", "900"]).output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn editors_get_words_and_errors() {
+    use std::io::Write;
+    let o = Command::new(env!("CARGO_BIN_EXE_rev")).arg("words").output().unwrap();
+    let words = String::from_utf8_lossy(&o.stdout);
+    assert!(words.contains("\"audio_play\"") && words.contains("\"slider\"") && words.contains("\"right_click\""), "{words}");
+    let mut p = Command::new(env!("CARGO_BIN_EXE_rev")).args(["check", "--json", "--stdin", "unsaved.rev"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(b"fn main() {\n    print(nope)\n}\n").unwrap();
+    let o = p.wait_with_output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(text.contains("nope") && text.contains("\"line\":2"), "{text}");
+}

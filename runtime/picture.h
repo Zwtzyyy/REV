@@ -11,7 +11,7 @@ static const rvw_file *rvw_bundled(const wchar_t *name) {
     for (const rvw_file *f = rvw_files; f->name; f++) if (!strcmp(f->name, u)) return f;
     return NULL;
 }
-typedef struct { const uint8_t *d; size_t n; bool mapped; } rvw_data;
+typedef struct { const uint8_t *d; size_t n; const void *mapped; } rvw_data;
 static rvw_data rvw_open(const wchar_t *src) {
     const rvw_file *f = rvw_bundled(src);
     rvw_data o = {0};
@@ -20,11 +20,14 @@ static rvw_data rvw_open(const wchar_t *src) {
     LARGE_INTEGER n;
     if (h == INVALID_HANDLE_VALUE) return o;
     HANDLE m = GetFileSizeEx(h, &n) && n.QuadPart > 0 && n.QuadPart < 1 << 30 ? CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL) : NULL;
-    if (m) { o.d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); o.n = (size_t)n.QuadPart; o.mapped = o.d != NULL; CloseHandle(m); }
+    if (m) { o.d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); o.n = (size_t)n.QuadPart; o.mapped = o.d; CloseHandle(m); }
     CloseHandle(h);
+    /* The picture of a song is its cover. */
+    rvm_tags t;
+    if (o.d && !rvd_kind(o.d, o.n, &(int){0}, &(int){0}) && rvm_read(o.d, o.n, &t)) { o.d = t.cover; o.n = t.cover_len; }
     return o;
 }
-static void rvw_shut(rvw_data d) { if (d.mapped) UnmapViewOfFile(d.d); }
+static void rvw_shut(rvw_data d) { if (d.mapped) UnmapViewOfFile(d.mapped); }
 
 /* Windows reads the formats REV does not. It is only loaded if one turns up. */
 static bool rvw_other(rvw_data d, int *w, int *h, const rvd_sink *sink) {

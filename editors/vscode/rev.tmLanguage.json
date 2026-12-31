@@ -1,45 +1,56 @@
 {
   "scopeName": "source.rev",
   "name": "REV",
-  "patterns": [
-    {
-      "name": "comment.line.number-sign.rev",
-      "match": "#.*$"
-    },
-    {
-      "name": "string.quoted.double.rev",
-      "begin": "\"",
-      "end": "\"",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
       "patterns": [
+        { "name": "comment.line.number-sign.rev", "match": "#.*$" },
+        { "include": "#string" },
         {
-          "name": "constant.character.escape.rev",
-          "match": "\\\\.|\\{\\{|\\}\\}"
+          "match": "\\b(fn|view|style)\\s+([A-Za-z_]\\w*)",
+          "captures": { "1": { "name": "storage.type.function.rev" }, "2": { "name": "entity.name.function.rev" } }
         },
         {
-          "name": "variable.other.rev",
-          "match": "\\{[^{}\"\\n]*\\}"
-        }
+          "match": "\\b(struct|enum)\\s+([A-Za-z_]\\w*)",
+          "captures": { "1": { "name": "storage.type.rev" }, "2": { "name": "entity.name.type.rev" } }
+        },
+        {
+          "match": "\\b(on)\\s+(click|double_click|right_click|change|submit|key|drag|drop|tick)\\b",
+          "captures": { "1": { "name": "keyword.control.rev" }, "2": { "name": "support.function.event.rev" } }
+        },
+        { "name": "keyword.control.rev", "match": "\\b(break|continue|else|for|if|in|match|return|spawn|import)\\b|^\\s*(bundle|test)(?=\\s+\")" },
+        { "name": "keyword.operator.word.rev", "match": "\\b(and|or|not)\\b" },
+        { "name": "keyword.other.rev", "match": "\\b(extern|let|mut|own|unsafe|var|while)\\b" },
+        { "name": "constant.language.rev", "match": "\\b(true|false|none)\\b" },
+        { "name": "support.type.rev", "match": "\\b(bool|str|int|float|[iu](8|16|32|64)|f32|f64|Option|Result|Map|Task)\\b(?!\\s*:)" },
+        { "name": "constant.numeric.rev", "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b" },
+        {
+          "name": "entity.name.tag.rev",
+          "match": "\\b(app|column|row|stack|grid|scroll|text|button|input|canvas|space|image|icon|slider)\\b(?=\\s*[({])"
+        },
+        { "name": "support.function.state.rev", "match": "\\b(hover|press|focus|enter|leave|loop)\\b(?=\\s*\\()" },
+        { "name": "variable.parameter.rev", "match": "\\b[A-Za-z_]\\w*(?=\\s*:(?!:))" },
+        { "name": "entity.name.type.rev", "match": "\\b[A-Z]\\w*\\b" },
+        { "name": "entity.name.function.rev", "match": "\\b[A-Za-z_]\\w*(?=\\s*\\()" },
+        { "name": "keyword.operator.rev", "match": "->|\\.\\.=?|[-+*/%&|^~<>=!?]+" }
       ]
     },
-    {
-      "name": "keyword.control.rev",
-      "match": "\\b(and|break|continue|else|enum|extern|fn|for|if|import|in|let|match|mut|not|or|own|return|spawn|struct|test|unsafe|var|while)\\b"
-    },
-    {
-      "name": "constant.language.rev",
-      "match": "\\b(true|false|none)\\b"
-    },
-    {
-      "name": "storage.type.rev",
-      "match": "\\b(bool|str|int|float|[iu](8|16|32|64)|f32|f64|Option|Result|Map)\\b"
-    },
-    {
-      "name": "constant.numeric.rev",
-      "match": "\\b(0x[0-9A-Fa-f_]+|[0-9_]+(?:\\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?)\\b"
-    },
-    {
-      "name": "entity.name.function.rev",
-      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    "string": {
+      "name": "string.quoted.double.rev",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "name": "constant.character.escape.rev", "match": "\\\\.|\\{\\{|\\}\\}" },
+        {
+          "name": "meta.embedded.expression.rev",
+          "begin": "\\{",
+          "end": "\\}|$",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.rev" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.rev" } },
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
     }
-  ]
+  }
 }

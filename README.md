@@ -88,9 +88,9 @@ debugger. The syntax can still change. Do not trust REV with anything important 
 [UI and animation](docs/UI.md) · [OS development](docs/SYSTEMS.md) · [Native development](docs/NATIVE.md) · [Language draft](docs/SPEC.md) ·
 [Compiler design](docs/ARCHITECTURE.md) · [Measurements](docs/PERFORMANCE.md)
 
-For local VS Code highlighting and snippets, run
-`code --extensionDevelopmentPath="$PWD/editors/vscode" .` in PowerShell.
-The editor package is a development preview. It does not include a language server.
+The [VS Code extension](editors/vscode/README.md) shows errors while you type,
+suggestions, and buttons to run, test and look at an app. To install it, run
+`python tools/vsix.py` and then `code --install-extension target/rev-vscode.vsix`.
 
 ## License
 

@@ -55,10 +55,25 @@ moves things from their old look to the new one by itself.
 | `slider(mut volume)` | changes an `int` or `float` between `min` (0) and `max` (1), in jumps of `step` |
 | `canvas` | free drawing, see below |
 | `space()` | takes up free space |
-| `image("sky.jpg")` | a bundled file or one on disk; PNG, JPEG and whatever else Windows can open |
+| `image("sky.jpg")` | a bundled file or one on disk; PNG, JPEG and whatever else Windows can open; a song shows its cover |
 | `icon("M4 12h16")` | an SVG path, so icons from most icon sets can be pasted in |
 
 `column`, `row` and the others may drop empty parentheses: `row { ... }`.
+
+### Long lists
+
+```rev
+scroll {
+    for i in rows(len(songs), height: 56) {
+        text(songs[i].title)
+    }
+}
+```
+
+`rows` makes only the rows that can be seen, so a list of ten thousand is as
+quick as one of ten. Every row has the same height, and the `gap` of the `scroll`
+goes between them. Other elements can come before and after it. A `scroll` can
+have one `rows`, directly inside it. The scroll bar can be dragged.
 
 ## Properties
 
@@ -181,7 +196,8 @@ If the user has turned animations off in Windows, changes are immediate.
 
 Keys are a letter, digit, `space enter escape left right up down home end
 pageup pagedown delete backspace f1`…`f12`, after any of `ctrl+`, `alt+`,
-`shift+` in that order. Tab moves between buttons and inputs, and Space or
+`shift+` in that order. The keyboard's `media_play media_next media_previous
+media_stop` work while the window is focused. Tab moves between buttons and inputs, and Space or
 Enter presses the focused button.
 
 A slider reached with Tab moves with the arrow keys, Home and End.
@@ -238,6 +254,8 @@ rev inspect main.rev --click Add --click Add --wait 300 --shot after.png
 ```
 
 `--right-click`, `--double-click` and `--drag volume=80,0` work the same way.
+`--scroll songs=400` scrolls the list that something is in. `--pick <folder>` answers
+`pick_folder`. Sound is silent and follows the simulated time.
 `--click` and `--hover` also accept an element's `key`, which helps with icons.
 `OVERFLOWS` marks an element that sticks out of its parent.
 

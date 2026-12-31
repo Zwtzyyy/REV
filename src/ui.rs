@@ -14,7 +14,7 @@ use crate::parser::{Failed, Parser, Res};
 #[derive(Clone, Copy, Default)]
 pub struct Place {
     /// Elements may be written here.
-    active: bool,
+    pub(crate) active: bool,
     in_app: bool,
     in_loop: bool,
     /// Elements open since the innermost loop, and since the function started.
@@ -72,6 +72,25 @@ const LOOK: &[(&str, u64, Kind)] = &[
     ("border_color", 43, Kind::Color), ("shadow_color", 44, Kind::Color),
 ];
 const LOOP: &[(&str, u64, Kind)] = &[("time", 18, Kind::Num), ("back", 19, Kind::Flag), ("ease", 15, Kind::Word(EASE))];
+
+/// These tables as members of a JSON object, for editors.
+pub fn words() -> String {
+    let quote = |n: &str| format!("\"{n}\"");
+    let names = |v: Vec<&str>| v.into_iter().map(quote).collect::<Vec<_>>().join(",");
+    let props = |tables: &[&[(&'static str, u64, Kind)]]| tables.iter().copied().flatten().map(|(name, _, kind)| {
+        let value = match kind {
+            Kind::Num => quote("number"),
+            Kind::Color => quote("color"),
+            Kind::Flag => quote("flag"),
+            Kind::Text => quote("text"),
+            Kind::Word(all) => format!("[{}]", names(all.iter().map(|w| w.0).collect())),
+        };
+        format!("\"{name}\":{value}")
+    }).collect::<Vec<_>>().join(",");
+    format!(r#""elements":[{}],"states":[{}],"shapes":[{}],"events":[{},"tick"],"properties":{{{}}},"loop":{{{}}}"#,
+        names(ELEMENTS.iter().map(|e| e.0).collect()), names(STYLES.iter().map(|e| e.0).collect()),
+        names(SHAPES.iter().map(|e| e.0).collect()), names(EVENTS.iter().map(|e| e.0).collect()), props(&[LAYOUT, LOOK]), props(&[LOOP]))
+}
 
 fn allowed(element: &str, prop: &str) -> bool {
     match prop {
@@ -175,6 +194,26 @@ impl Parser {
         let r = self.block();
         self.place = outer;
         r
+    }
+
+    /// `for i in rows(count, height: 56) { }` in a `scroll` only makes the rows
+    /// that can be seen. The runtime says which, and keeps the space of the others.
+    pub(crate) fn rows(&mut self, name: Ident) -> Res<StmtKind> {
+        let span = self.span();
+        self.bump();
+        let mut args = vec![];
+        self.args(&mut args)?;
+        let what = "how many there are and their height, as in `rows(len(songs), height: 56)`";
+        let height = args.iter().position(|a| a.name.as_ref().is_some_and(|n| n.name == "height")).map(|i| args.remove(i).expr);
+        let count = self.positional(&mut args, 1, "rows", what, span)?.remove(0).expr;
+        let Some(height) = height else { return self.fail("`rows` needs a `height`", what) };
+        let mut body = self.in_loop()?;
+        body.insert(0, run("view_row", vec![expr(ExprKind::Name(name.name.clone()), name.span)], span));
+        let iter = Iter::Range { lo: call("view_rows", vec![count, float(height)], span), hi: call("view_rows_to", vec![], span), inclusive: false };
+        Ok(group(vec![
+            Stmt { kind: StmtKind::For { name, iter, body }, span },
+            run("view_rows_end", vec![], span),
+        ], span))
     }
 
     /// Leaving half way through an element would leave it open.

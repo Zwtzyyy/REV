@@ -214,6 +214,11 @@ UTF-8 on every system.
 | `read_file(path)` | `Result[str]` |
 | `write_file(path, text)` | `Result`; replaces the file |
 | `file_exists(path)` | `bool`; also true for things that exist but cannot be opened |
+| `file_append(path, text)`, `file_delete(path)` | `Result` |
+| `list_dir(path)` | `Result[[str]]`: names of files and folders, in no fixed order |
+| `is_dir(path)` | `bool` |
+| `make_dir(path)` | `Result`; also makes the folders above it, and is fine if it exists |
+| `env(name)` | `Option[str]` |
 | `clock()` | `float`: seconds, for measuring elapsed time |
 | `random(low, high)` | `int`, both ends included; not for secrets |
 | `parse_int(s)`, `parse_float(s)` | `Option`; spaces around the number are fine |

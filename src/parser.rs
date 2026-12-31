@@ -445,6 +445,9 @@ impl Parser {
                 self.bump();
                 let name = self.ident("a loop variable name")?;
                 self.expect("in", "after the loop variable")?;
+                if self.place.active && matches!(self.tok(), Tok::Ident(n) if n == "rows") && self.peek_is(1, "(") {
+                    return Ok(Stmt { kind: self.rows(name)?, span: start });
+                }
                 let lo = self.expr()?;
                 let iter = if self.is("..") || self.is("..=") {
                     let inclusive = self.is("..=");

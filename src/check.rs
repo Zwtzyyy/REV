@@ -6,11 +6,11 @@ use crate::diag::{suggest, Diag, Span};
 use crate::hir::*;
 use std::collections::HashMap;
 
-const BUILTINS: &[&str] = &[
+pub const BUILTINS: &[&str] = &[
     "print", "len", "push", "pop", "remove", "clear", "reserve", "sort", "reverse", "clone", "assert", "sqrt",
     "some", "none", "ok", "error", "get_or",
 ];
-const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
+pub const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
 /// Types with something inside, which need brackets.
 const GENERIC: &[&str] = &["Option", "Result", "Map", "Task"];
 const TYPES: &[(&str, Ty)] = &[

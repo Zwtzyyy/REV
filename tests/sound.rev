@@ -1,0 +1,18 @@
+# Plays the file in REV_SONG. See tests/view.rs.
+fn main() {
+    let song = env("REV_SONG").get_or("")
+    for what in ["title", "artist", "album", "track", "seconds", "cover"] { print("{what}={audio_info(song, what)}") }
+    print("missing", audio_play(song + "x"), audio_info(song + "x", "title") == "")
+    print("folder {pick_folder("Pick").get_or("none")}")
+    print("play", audio_play(song), audio_length())
+    var at = 0.0
+    app("Sound", width: 300, height: 200) {
+        image(song, width: 50, height: 50)
+        button("Pause") { on click { audio_pause() } }
+        button("Resume") { on click { audio_resume() } }
+        button("Seek") { on click { audio_seek(1.5) } }
+        text("at {int(at * 10 + 0.5)} {audio_playing()} {audio_ended()}")
+        on tick(50) { at = audio_position() }
+        on key("media_play") { audio_stop() }
+    }
+}

@@ -23,6 +23,28 @@ program without a console. Omit --windowed to see diagnostics.
   The runtime shares one queue and supports 255 IDs per process.
   Only one top-level window per app is recommended.
 
+## Sound
+
+Windows only. One song plays at a time, on a thread of its own, through the
+decoders Windows has: MP3, FLAC, M4A, AAC, WMA and WAV.
+
+| Call | |
+|---|---|
+| `audio_play(path)` | `bool`: false if it cannot be played; replaces the song that plays |
+| `audio_pause()`, `audio_resume()`, `audio_stop()` | |
+| `audio_seek(seconds)`, `audio_position()`, `audio_length()` | `float` seconds |
+| `audio_volume(percent)` | 0 to 100, in steps that sound even |
+| `audio_level()` | `float`: how loud it is now, 0 to 1 |
+| `audio_playing()`, `audio_ended()` | `bool` |
+| `audio_info(path, what)` | `str`, empty if the file does not say: `title artist album track seconds cover` |
+
+`audio_info` reads the file itself and does not play it. For `cover` it gives `yes`
+if there is one, and `image(path)` shows it. Songs follow the user to another
+speaker or headphones. There is no gapless playback yet, and Ogg tags are not read.
+
+`pick_folder(title)` opens the Windows window for choosing a folder and gives an
+`Option[str]`.
+
 ## Compute
 
 `gpu_device()` initializes OpenCL on demand and returns the selected GPU
