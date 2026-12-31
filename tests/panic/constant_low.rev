@@ -1,0 +1,4 @@
+fn scale(n: int) -> int {
+    return n * 3 - 3  # panic: overflow in `-`
+}
+fn main() { print(scale(-3074457345618258602)) }

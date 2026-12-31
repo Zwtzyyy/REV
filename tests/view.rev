@@ -1,0 +1,57 @@
+# Driven by tests/view.rs through `rev inspect`.
+struct Form {
+    name: str
+}
+
+view counter(label: str, mut n: int) {
+    row(gap: 10, height: 40) {
+        button("{label} up", width: 80) {
+            on click { n += 1 }
+        }
+        text("{label} is {n}", grow: 1)
+    }
+}
+
+view line_item(name: str, mut gone: str) {
+    row(key: name, height: 30, animate: 200, ease: linear) {
+        text(name, grow: 1)
+        button("drop {name}", pad: 2) { on click { gone = clone(name) } }
+    }
+}
+
+fn main() {
+    var a = 0
+    var b = 0
+    var wide = false
+    var ticks = 0
+    var sent = ""
+    var form = Form(name: "")
+    var items = ["one", "two", "three"]
+    app("Test", width: 400, height: 520, pad: 10, gap: 10) {
+        counter("A", mut a)
+        counter("B", mut b)
+        input(mut form.name, hint: "name", height: 30) {
+            on submit { sent = form.name + "!" }
+        }
+        text("hello {form.name} {sent}", height: 20)
+        var size = 100
+        if wide { size = 200 }
+        row(height: 20) {
+            column(width: size, height: 20, fill: 0xff0000, animate: 1000, ease: linear) { }
+        }
+        button("widen", height: 30) { on click { wide = true } }
+        button("stop", height: 30, disabled: ticks < 3) { on click { break } }
+        on tick(100) { ticks += 1 }
+        on key("ctrl+s") { print("saved {a} {b} {form.name}") }
+        var gone = ""
+        column {
+            for item in items { line_item(item, mut gone) }
+        }
+        if gone != "" {
+            var kept: [str] = []
+            for item in items { if item != gone { kept.push(clone(item)) } }
+            items = kept
+        }
+    }
+    print("closed", a, b, items.len())
+}

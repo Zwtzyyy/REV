@@ -11,6 +11,8 @@ pub struct Ident {
 #[derive(Default, Debug)]
 pub struct Program {
     pub imports: Vec<(String, Span)>,
+    /// Files that travel inside the program.
+    pub bundles: Vec<(String, Span)>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,

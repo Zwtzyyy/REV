@@ -43,12 +43,31 @@ struct Gen<'a> {
     hoisted_bases: HashMap<Span, (String, LocalId)>,
     /// Cached `T * restrict` pointers for lists hoisted out of `ForRange` loops.
     hoisted_ptrs: HashMap<LocalId, String>,
+    /// Other C names for locals, while a loop body is written out several times.
+    alias: HashMap<LocalId, String>,
+    /// The last checked `x * c`, if nothing was written after it.
+    scaled: Option<Scaled>,
     unsafe_depth: usize,
     uses_net: bool,
     uses_ui: bool,
+    surface: bool,
+    draw: bool,
+    web: bool,
     uses_compute: bool,
+    uses_view: bool,
     uses_images: bool,
     spawn_wrappers: String,
+}
+
+/// A multiplication by a constant, whose check may still take in an addition.
+struct Scaled {
+    from: usize,
+    to: usize,
+    result: String,
+    x: String,
+    c: i128,
+    positive: bool,
+    fail: String,
 }
 
 struct HoistResult {
@@ -88,10 +107,16 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         hoisted_unchecked: HashSet::new(),
         hoisted_bases: HashMap::new(),
         hoisted_ptrs: HashMap::new(),
+        alias: HashMap::new(),
+        scaled: None,
         unsafe_depth: 0,
         uses_net: false,
         uses_ui: false,
+        surface: false,
+        draw: false,
+        web: false,
         uses_compute: false,
+        uses_view: false,
         uses_images: false,
         spawn_wrappers: String::new(),
     };
@@ -128,7 +153,20 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         defs.push_str("#define REV_UI\n");
     }
     let runtime = if g.uses_ui {
-        std::borrow::Cow::Owned(RUNTIME.replace("/* REV_DESKTOP */", include_str!("../runtime/desktop.h")))
+        let mut desktop = include_str!("../runtime/desktop.h").to_owned();
+        if g.web {
+            defs.push_str("#define REV_WEBVIEW\n#define COBJMACROS\n");
+            desktop.push_str(include_str!("../runtime/webview.h"));
+        }
+        if g.draw {
+            defs.push_str("#define REV_DRAW\n");
+            desktop.push_str(include_str!("../runtime/draw.h"));
+        }
+        if g.surface {
+            defs.push_str("#define REV_SURFACE\n");
+            desktop = desktop.replace("/* REV_SURFACE_IMPL */", include_str!("../runtime/surface.h"));
+        }
+        std::borrow::Cow::Owned(RUNTIME.replace("/* REV_DESKTOP */", &desktop))
     } else {
         std::borrow::Cow::Borrowed(RUNTIME)
     };
@@ -138,6 +176,14 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
     } else {
         ""
     };
+    let view = if g.uses_view {
+        defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
+        if bodies.contains("rev_view_input(") { defs.push_str("#define REV_TYPES\n"); }
+        let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
+        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"))
+    } else {
+        String::new()
+    };
     let compute = if g.uses_compute {
         defs.push_str("#define REV_COMPUTE\n");
         include_str!("../runtime/compute.h")
@@ -145,7 +191,7 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         ""
     };
     format!(
-        "{defs}{runtime}\n{images}\n{compute}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
+        "{defs}{runtime}\n{images}\n{view}\n{compute}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
          int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {}\n    return rev_finish();\n}}\n",
         c_string(&src.name),
         g.out,
@@ -158,7 +204,7 @@ fn fn_name(f: &Func) -> String {
     if f.is_extern { f.name.clone() } else { format!("rv_{}", f.name) }
 }
 
-fn c_string(s: &str) -> String {
+pub fn c_string(s: &str) -> String {
     let mut out = String::from("\"");
     for b in s.bytes() {
         match b {
@@ -543,6 +589,9 @@ impl<'a> Gen<'a> {
     }
 
     fn local(&self, id: LocalId) -> String {
+        if let Some(name) = self.alias.get(&id) {
+            return name.clone();
+        }
         format!("v{id}_{}", self.f.locals[id].name)
     }
 
@@ -717,6 +766,7 @@ impl<'a> Gen<'a> {
                 if self.try_zero_fill_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body) {
                     return;
                 }
+                let lo_v = if *inclusive { lo_v } else { self.jam(*var, &lo.ty, &lo_v, &hi_v, body).unwrap_or(lo_v) };
                 let (t, v) = (self.ty(&lo.ty), self.local(*var));
                 self.auto_reserve_for_range(&lo.ty, &lo_v, &hi_v, *inclusive, body);
                 let hoisted = self.hoist_for_range(*var, &lo.ty, &lo_v, &hi_v, *inclusive, body);
@@ -1185,6 +1235,12 @@ impl<'a> Gen<'a> {
                 if matches!(n.name, "gpu_device" | "render_julia") {
                     self.uses_compute = true;
                 }
+                if n.name.starts_with("view_") || n.name.starts_with("app_") {
+                    self.uses_view = true;
+                }
+                if n.name.starts_with("ui_web_") { self.web = true; }
+                if n.name.starts_with("ui_draw_") { self.draw = true; }
+                if n.name == "ui_surface" { self.surface = true; }
                 if n.name.starts_with("ui_") || n.name.starts_with("audio_") {
                     self.uses_ui = true;
                 }
@@ -1384,6 +1440,49 @@ impl<'a> Gen<'a> {
         r
     }
 
+    /// `x * c + d` for constants, checked by one comparison: both results fit
+    /// exactly when `x` lies in a range known now.
+    fn scale(&mut self, x: &str, c: i128, d: i128, positive: bool, mul: &str, add: Option<&str>) -> String {
+        let (min, max) = (i64::MIN as i128, i64::MAX as i128);
+        let lo = (-(-min).div_euclid(c)).max(-(d - min).div_euclid(c));
+        let hi = max.div_euclid(c).min((max - d).div_euclid(c));
+        let (r, from) = (self.fresh(), self.out.len());
+        let fail = match add {
+            Some(add) => format!("{{ int64_t {r}_; if (__builtin_mul_overflow({x}, INT64_C({c}), &{r}_)) {mul} {add} }}"),
+            None => mul.to_string(),
+        };
+        if positive {
+            line!(self, "if (REV_UNLIKELY({x} > INT64_C({hi}))) {fail}");
+        } else {
+            line!(self, "if (REV_UNLIKELY((uint64_t){x} - (uint64_t)(INT64_C({lo})) > UINT64_C({}))) {fail}", hi - lo);
+        }
+        line!(self, "int64_t {r} = {x} * INT64_C({c}) + INT64_C({d});");
+        if add.is_none() {
+            self.scaled = Some(Scaled { from, to: self.out.len(), result: r.clone(), x: x.into(), c, positive, fail: mul.into() });
+        }
+        r
+    }
+
+    /// Checked 64-bit arithmetic with a constant, where one comparison will do.
+    fn by_constant(&mut self, op: BinOp, a: &str, b: &str, msg: &str, span: Span) -> Option<String> {
+        let number = |s: &str| s.strip_prefix("(INT64_C(")?.strip_suffix("))")?.parse::<i128>().ok();
+        let fail = format!("rev_panic({}, {});", c_string(msg), self.at(span));
+        if op == BinOp::Mul {
+            let (x, c) = if let Some(c) = number(b) { (a, c) } else { (b, number(a)?) };
+            return ((2..1 << 32).contains(&c) && number(x).is_none()).then(|| self.scale(x, c, 0, self.fp.non_neg.contains(&span), &fail, None));
+        }
+        let d = if op == BinOp::Add { number(b)? } else { -number(b)? };
+        let last = self.scaled.take()?;
+        if last.to != self.out.len() || last.result != a || d.abs() >= 1 << 32 {
+            return None;
+        }
+        // The product may be named again later, so it keeps its own variable.
+        self.out.truncate(last.from);
+        let r = self.scale(&last.x, last.c, d, last.positive && d >= 0, &last.fail, Some(&fail));
+        line!(self, "int64_t {a} = (int64_t)((uint64_t){r} - (uint64_t)INT64_C({d}));");
+        Some(r)
+    }
+
     fn panic_if(&mut self, cond: &str, msg: &str, span: Span) {
         line!(self, "if (REV_UNLIKELY({cond})) rev_panic({}, {});", c_string(msg), self.at(span));
     }
@@ -1417,6 +1516,11 @@ impl<'a> Gen<'a> {
             let no_ovf = self.unsafe_depth > 0 || self.fp.no_overflow.contains(&span) || self.hoisted_unchecked.contains(&span);
             let no_div = self.unsafe_depth > 0 || self.fp.no_div_check.contains(&span);
             let no_sh = self.unsafe_depth > 0 || self.fp.no_shift_check.contains(&span);
+            if *it == IntTy::INT && !no_ovf && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                if let Some(r) = self.by_constant(op, a, b, &msg, span) {
+                    return r;
+                }
+            }
             match op {
                 BinOp::Add if no_ovf => return self.save(lt, &format!("({t})({a} + {b})")),
                 BinOp::Sub if no_ovf => return self.save(lt, &format!("({t})({a} - {b})")),
@@ -1428,7 +1532,7 @@ impl<'a> Gen<'a> {
                 BinOp::SubWrap => return self.save(lt, &wrap("-")),
                 BinOp::MulWrap => return self.save(lt, &wrap("*")),
                 BinOp::Div | BinOp::Rem => {
-                    if self.fp.non_neg_div.contains(&span) {
+                    if self.fp.non_neg.contains(&span) {
                         let sym = if op == BinOp::Div { "/" } else { "%" };
                         return self.save(lt, &format!("({t})((uint64_t){a} {sym} (uint64_t){b})"));
                     }
@@ -1583,6 +1687,86 @@ impl<'a> Gen<'a> {
         res
     }
 
+    /// Runs four turns of a loop at once, for loops like
+    ///
+    /// ```text
+    /// for k in lo..hi { let x = ...  for j in 0..n { c[...] += x * b[...] } }
+    /// ```
+    ///
+    /// where only the values added depend on `k`. Each element is then read and
+    /// written once instead of four times. The additions keep their order, so the
+    /// result is the same to the last bit. Returns where the ordinary loop has to
+    /// go on.
+    fn jam(&mut self, var: LocalId, ty: &Ty, lo_v: &str, hi_v: &str, body: &[Stmt]) -> Option<String> {
+        let (Stmt::ForRange { var: j, lo, hi, inclusive: false, body: inner }, lets) = body.split_last()? else { return None };
+        let [Stmt::Update { target, op: op @ (BinOp::Add | BinOp::Sub), value, .. }] = &inner[..] else { return None };
+        let ExprKind::Index(list, idx) = &target.kind else { return None };
+        let ExprKind::Local(into) = list.kind else { return None };
+        let int = Ty::Int(IntTy::INT);
+        if *ty != int || lo.ty != int || !matches!(target.ty, Ty::Float(_)) || !matches!(list.ty, Ty::List(_)) || value.mode != Mode::Value {
+            return None;
+        }
+        let mut turn = HashSet::from([var]);
+        for s in lets {
+            let Stmt::Let(id, e) = s else { return None };
+            if !matches!(e.ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool) || !plain(e, &HashSet::from([into])) {
+                return None;
+            }
+            turn.insert(*id);
+        }
+        turn.insert(into);
+        if !plain(lo, &turn) || !plain(hi, &turn) || !plain(idx, &turn) || !plain(&value.expr, &HashSet::from([into])) {
+            return None;
+        }
+
+        let start = self.out.len();
+        let (s, t, item) = (self.fresh(), self.ty(&target.ty), self.fresh());
+        line!(self, "int64_t {s} = {lo_v};");
+        line!(self, "for (; {s} < {hi_v} && (uint64_t){hi_v} - (uint64_t){s} >= 4; {s} += 4) {{");
+        let (mut range, mut sum, mut place, mut ptrs, mut ok) = (None, String::new(), String::new(), vec![], true);
+        for turn in 0..4 {
+            let k = self.fresh();
+            line!(self, "const int64_t {k} = {s} + {turn};");
+            self.alias.insert(var, k);
+            for l in lets {
+                let Stmt::Let(id, e) = l else { unreachable!() };
+                let (v, t, name) = (self.full_value(e), self.ty(&e.ty), self.fresh());
+                line!(self, "const {t} {name} = {v};");
+                self.alias.insert(*id, name);
+            }
+            let (from, to) = range.get_or_insert_with(|| (self.full_value(lo), self.full_value(hi))).clone();
+            let mut hoisted = self.hoist_for_range(*j, &lo.ty, &from, &to, false, inner);
+            ptrs.append(&mut hoisted.ptrs);
+            // What each turn adds goes into the shared inner loop.
+            let before = std::mem::take(&mut self.out);
+            if turn == 0 {
+                ok = self.hoisted_unchecked.contains(&target.span) || self.fp.no_bounds_check.contains(&target.span);
+                let i = self.full_value(idx);
+                let list = match self.hoisted_ptrs.get(&into) {
+                    Some(p) => p.clone(),
+                    None => { ok = false; String::new() }
+                };
+                place = format!("{list}[{i}]");
+                line!(self, "{t} {item} = {place};");
+            }
+            let v = self.full_value(&value.expr);
+            line!(self, "{item} = {item} {} {v};", op.text());
+            sum += &std::mem::replace(&mut self.out, before);
+            for s in hoisted.unchecked { self.hoisted_unchecked.remove(&s); }
+            for s in hoisted.bases { self.hoisted_bases.remove(&s); }
+        }
+        for id in ptrs { self.hoisted_ptrs.remove(&id); }
+        self.alias.clear();
+        // A check left inside would run in a different order than written.
+        if !ok || sum.contains("rev_panic") || sum.contains("rev_index") {
+            self.out.truncate(start);
+            return None;
+        }
+        let ((from, to), j) = (range?, self.local(*j));
+        line!(self, "for (int64_t {j} = {from}; {j} < {to}; {j}++)\n{{\n{sum}{place} = {item};\n}}\n}}");
+        Some(s)
+    }
+
     fn try_zero_fill_for_range(&mut self, idx_ty: &Ty, lo_v: &str, hi_v: &str, inclusive: bool, body: &[Stmt]) -> bool {
         if !matches!(idx_ty, Ty::Int(IntTy { signed: true, bits: 64 })) || body.len() != 1 {
             return false;
@@ -1658,6 +1842,18 @@ impl<'a> Gen<'a> {
             line!(self, "reserve_{n}(&{place}, {place}.len + (int64_t){trips} * {k});");
         }
         line!(self, "}}\n}}");
+    }
+}
+
+/// Whether an expression only does arithmetic and reads, and none of `avoid`.
+fn plain(e: &Expr, avoid: &HashSet<LocalId>) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Local(id) => !avoid.contains(id),
+        ExprKind::Field(b, _) => plain(b, avoid),
+        ExprKind::Index(b, i) => plain(b, avoid) && plain(i, avoid),
+        ExprKind::Op(Op::Binary(_) | Op::Unary(_) | Op::Convert | Op::Len, args) => args.iter().all(|a| a.mode != Mode::Mut && plain(&a.expr, avoid)),
+        _ => false,
     }
 }
 

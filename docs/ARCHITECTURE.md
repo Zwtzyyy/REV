@@ -12,6 +12,13 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `src/diag.rs` | Error type and rendering |
 | `src/lexer.rs` | Text to tokens; decides which line ends matter |
 | `src/ast.rs`, `src/parser.rs` | Tokens to syntax tree; recovers to report several errors |
+| `src/ui.rs`, `runtime/view.h` | `app`, `view` and `style`: rewritten into plain calls while parsing; layout, motion and drawing |
+| `runtime/picture.h` | pictures, ASCII art, icons and bundled files for `app` |
+| `runtime/paint.h` | shapes: edges, rounded boxes, shadows, gradients. No Windows calls |
+| `runtime/font.h` | reads TrueType, OpenType, variable and colour fonts |
+| `runtime/shape.h` | text: picks fonts, joins and orders letters, breaks lines |
+| `runtime/decode.h` | PNG and JPEG, a row at a time |
+| `src/font.rs` | unpacks WOFF and WOFF2 while building |
 | `src/hir.rs`, `src/check.rs` | Names, types, mutability; produces a fully typed tree |
 | `src/own.rs` | Moves, exclusive access, frozen loops |
 | `src/prove.rs` | Range analysis for eliminating redundant checks |

@@ -40,7 +40,7 @@ ownership, mutation and iteration.
 
 ## Language resources
 
-[OS development](docs/SYSTEMS.md) · [Native development](docs/NATIVE.md) · [Language draft](docs/SPEC.md) ·
+[UI and animation](docs/UI.md) · [OS development](docs/SYSTEMS.md) · [Native development](docs/NATIVE.md) · [Language draft](docs/SPEC.md) ·
 [Compiler design](docs/ARCHITECTURE.md) · [Measurements](docs/PERFORMANCE.md)
 
 For local VS Code highlighting and snippets, run
@@ -51,3 +51,9 @@ The editor package is a development preview. It does not include a language serv
 
 Copyright (c) 2026 Zwtzy. [MIT](LICENSE). Keep the copyright and permission
 notice with copies or substantial portions of REV, including modified copies.
+
+## Editor integration
+
+`rev check --json main.rev` writes one JSON object with file, ok and diagnostics.
+Lines and character columns start at one. Byte offsets start at zero and end is
+exclusive. Import parse errors point to the import statement.

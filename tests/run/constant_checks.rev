@@ -1,0 +1,68 @@
+# Multiplying by a constant is checked with one comparison. These sit right at the edges.
+fn triple(n: int) -> int { return 3 * n + 1 }
+fn lower(n: int) -> int { return n * 5 - 7 }
+fn ten(n: int) -> int { return n * 10 }
+fn both(n: int) -> int {
+    let a = n * 4
+    let b = a + 3
+    return a - b
+}
+fn jam(n: int, rows: int) -> float {
+    var out: [float] = []
+    var from: [float] = []
+    var by: [float] = []
+    for i in 0..n { out.push(float(i) / 7.0) }
+    for i in 0..n * rows { from.push(float(i % 13) / 3.0) }
+    for k in 0..rows { by.push(1.0 / float(k + 1)) }
+    for k in 0..rows {
+        let x = by[k]
+        let skip = k * n
+        for j in 0..n { out[j] += x * from[skip + j] - 0.1 }
+    }
+    for k in 1..rows { for j in 1..n { out[j] -= by[k] } }
+    var sum = 0.0
+    for x in out { sum = sum * 0.5 + x }
+    return sum
+}
+# The same sums, written so that nothing can be combined.
+fn plain(n: int, rows: int) -> float {
+    var out: [float] = []
+    for i in 0..n { out.push(float(i) / 7.0) }
+    for k in 0..rows {
+        var j = 0
+        while j < n {
+            out[j] = out[j] + (1.0 / float(k + 1) * (float((k * n + j) % 13) / 3.0) - 0.1)
+            j += 1
+        }
+    }
+    for k in 1..rows {
+        var j = 1
+        while j < n {
+            out[j] = out[j] - 1.0 / float(k + 1)
+            j += 1
+        }
+    }
+    var sum = 0.0
+    for x in out { sum = sum * 0.5 + x }
+    return sum
+}
+fn main() {
+    print(triple(3074457345618258602))
+    # expect: 9223372036854775807
+    print(triple(-3074457345618258602))
+    # expect: -9223372036854775805
+    print(lower(1844674407370955161))
+    # expect: 9223372036854775798
+    print(lower(-1844674407370955160))
+    # expect: -9223372036854775807
+    print(ten(922337203685477580))
+    # expect: 9223372036854775800
+    print(ten(-922337203685477580))
+    # expect: -9223372036854775800
+    print(both(2305843009213693951))
+    # expect: -3
+    var same = 0
+    for rows in 0..12 { for n in 0..12 { if jam(n, rows) == plain(n, rows) { same += 1 } } }
+    print(same)
+    # expect: 144
+}

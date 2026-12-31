@@ -4,8 +4,14 @@ typedef struct {
     COLORREF fg, bg;
     HFONT font;
     HBITMAP bitmap;
+    void *pixels;
     int width, height, size, weight;
     bool button, styled;
+#ifdef REV_SURFACE
+    bool gradient;
+    COLORREF end;
+    int radius;
+#endif
     RECT bounds;
 } rev_style;
 static rev_style rev_styles[256];
@@ -18,6 +24,58 @@ static HWND rev_ui_handle(int64_t id,int line,int col) {
 static COLORREF rev_color(int64_t rgb) {
     return RGB((rgb>>16)&255,(rgb>>8)&255,rgb&255);
 }
+/* Single top-level UI window. A one-shot timer absorbs missed frames
+ * instead of queuing work and does not change the system timer resolution. */
+static HANDLE rev_frame_timer;
+static HWND rev_frame_window;
+static int64_t rev_frame_period,rev_deadline;
+static void rev_timer_stop(void) {
+    if(rev_frame_timer) CloseHandle(rev_frame_timer);
+    rev_frame_timer=NULL;
+    rev_frame_window=NULL;
+}
+REV_API void rev_ui_fps(int64_t id,int64_t rate,int line,int col) {
+    HWND win=rev_ui_handle(id,line,col);
+    if(GetParent(win) || rate<0 || rate>100) rev_panic("expected a window and 0..100 fps",line,col);
+    if(!rate) { rev_timer_stop(); return; }
+    if(!rev_frame_timer) {
+        rev_frame_timer=CreateWaitableTimerExW(NULL,NULL,2,TIMER_ALL_ACCESS);
+        if(!rev_frame_timer) rev_frame_timer=CreateWaitableTimerW(NULL,FALSE,NULL);
+        if(!rev_frame_timer) rev_panic("timer unavailable",line,col);
+    }
+    rev_frame_window=win;
+    rev_frame_period=1000000000/rate;
+    rev_deadline=rev_time_ns(line,col)+rev_frame_period;
+}
+static bool rev_wait_tick(int line,int col) {
+    if(!rev_frame_timer || IsIconic(rev_frame_window)) return false;
+    int64_t now=rev_time_ns(line,col);
+    if(now<rev_deadline) {
+        LARGE_INTEGER due;
+        due.QuadPart=-((rev_deadline-now+99)/100);
+        if(!SetWaitableTimer(rev_frame_timer,&due,0,NULL,NULL,FALSE)) rev_panic("frame timer failed",line,col);
+        DWORD w=MsgWaitForMultipleObjectsEx(1,&rev_frame_timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if(w==WAIT_FAILED) rev_panic("frame wait failed",line,col);
+        if(w!=WAIT_OBJECT_0) return false;
+        now=rev_time_ns(line,col);
+    }
+    rev_deadline+=rev_frame_period;
+    if(rev_deadline<=now) rev_deadline=now+rev_frame_period;
+    return true;
+}
+REV_API double rev_ui_ease(double t,int64_t mode,int line,int col) {
+    if(mode<0 || mode>3 || !isfinite(t)) rev_panic("invalid easing input",line,col);
+    if(t<=0) return 0;
+    if(t>=1) return 1;
+    double u=1-t;
+    switch(mode) {
+        case 0: return t;
+        case 1: return t*t*(3-2*t);
+        case 2: return 1-u*u*u;
+        default: return 1-exp(-7*t)*(cos(11*t)+7.0/11*sin(11*t));
+    }
+}
+/* REV_SURFACE_IMPL */
 static void rev_ui_resize(HWND parent) {
     RECT rect;
     GetClientRect(parent,&rect);
@@ -66,11 +124,15 @@ static void rev_draw_item(DRAWITEMSTRUCT *d) {
         FillRect(dc,&r,rev_ui_bg_brush);
         COLORREF bg=s->bg;
         if(d->itemState & ODS_SELECTED) bg=RGB(GetRValue(bg)*4/5,GetGValue(bg)*4/5,GetBValue(bg)*4/5);
+#ifdef REV_SURFACE
+        rev_surface_fill(d,s,bg);
+#else
         SelectObject(dc,GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc,bg);
         SelectObject(dc,GetStockObject(NULL_PEN));
         if(s->button) RoundRect(dc,0,0,r.right,r.bottom,16,16);
         else Rectangle(dc,0,0,r.right,r.bottom);
+#endif
         SetBkMode(dc,TRANSPARENT);
         SetTextColor(dc,s->fg);
         SelectObject(dc,s->font ? s->font : rev_ui_font);
@@ -80,6 +142,7 @@ static void rev_draw_item(DRAWITEMSTRUCT *d) {
         if(d->itemState & ODS_FOCUS){InflateRect(&r,-5,-5);DrawFocusRect(dc,&r);}
     }
     RestoreDC(dc,saved);
+    GdiFlush();
 }
 REV_API void rev_ui_layout(int64_t id,int64_t w,int64_t h,int line,int col) {
     HWND parent=rev_ui_handle(id,line,col);
@@ -97,6 +160,9 @@ REV_API void rev_ui_style(int64_t id,int64_t fg,int64_t bg,int64_t size,int64_t 
     if((!button && lstrcmpiW(kind,L"Static")) || size<6 || size>256 || weight<1 || weight>1000)
         rev_panic("style needs a button or label and valid font",line,col);
     rev_style *s=&rev_styles[id];
+#ifdef REV_SURFACE
+    s->gradient=false;
+#endif
     s->styled=true; s->button=button; s->fg=rev_color(fg); s->bg=rev_color(bg);
     s->size=(int)size; s->weight=(int)weight;
     if(s->font) DeleteObject(s->font);
@@ -111,13 +177,19 @@ REV_API void rev_ui_style(int64_t id,int64_t fg,int64_t bg,int64_t size,int64_t 
     else SetWindowLongPtrW(ctrl,GWL_STYLE,(style & ~SS_TYPEMASK)|SS_OWNERDRAW);
     InvalidateRect(ctrl,NULL,TRUE);
 }
-REV_API void rev_ui_pixels(int64_t id,rev_str pixels,int64_t w,int64_t h,int line,int col) {
-    HWND ctrl=rev_ui_handle(id,line,col);
-    if(w<1 || h<1 || w>4096 || h>4096 || rev_str_len(pixels)!=w*h*4)
-        rev_panic("expected four bytes per pixel",line,col);
+static int64_t rev_frame_id;
+static void rev_ui_prepare_pixels(int64_t id,int64_t w,int64_t h,int line,int col) {
+    rev_ui_handle(id,line,col);
+    if(id==rev_frame_id) rev_panic("cannot replace an active frame",line,col);
     rev_style *s=&rev_styles[id];
     if(!s->styled) rev_ui_style(id,0,0,14,400,line,col);
     if(s->button) rev_panic("pixels need a label",line,col);
+    /* Paint and update on the same thread. Flush pending GDI reads before
+       overwriting a DIB. Reuse its capacity across same-size edits. */
+    if(s->bitmap && s->width==w && s->height==h) {
+        GdiFlush();
+        return;
+    }
     BITMAPINFO info={0};
     info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth=(LONG)w;
@@ -127,8 +199,14 @@ REV_API void rev_ui_pixels(int64_t id,rev_str pixels,int64_t w,int64_t h,int lin
     void *bits=NULL;
     HBITMAP bitmap=CreateDIBSection(NULL,&info,DIB_RGB_COLORS,&bits,NULL,0);
     if(!bitmap) rev_panic_memory();
-    memcpy(bits,rev_str_ptr(&pixels),(size_t)(w*h*4));
     if(s->bitmap) DeleteObject(s->bitmap);
-    s->bitmap=bitmap; s->width=(int)w; s->height=(int)h;
-    InvalidateRect(ctrl,NULL,FALSE);
+    s->pixels=bits; s->bitmap=bitmap; s->width=(int)w; s->height=(int)h;
+}
+
+REV_API void rev_ui_pixels(int64_t id,rev_str pixels,int64_t w,int64_t h,int line,int col) {
+    if(w<1 || h<1 || w>4096 || h>4096 || rev_str_len(pixels)!=w*h*4)
+        rev_panic("expected four bytes per pixel",line,col);
+    rev_ui_prepare_pixels(id,w,h,line,col);
+    memcpy(rev_styles[id].pixels,rev_str_ptr(&pixels),(size_t)(w*h*4));
+    InvalidateRect(rev_ui_ctrls[id],NULL,FALSE);
 }

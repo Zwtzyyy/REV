@@ -1,0 +1,11 @@
+# Optional Windows WebView2 integration test. Run with rev run tests/webview.rev.
+fn main() -> Result {
+    let win = ui_window("REV WebView2", 800, 520)
+    let html = "<h1>REV</h1><script>chrome.webview.addEventListener('message',e=>chrome.webview.postMessage(e.data));chrome.webview.postMessage('ready')</script>"
+    if not ui_web_open(win, html) { return error("WebView2 unavailable") }
+    assert(ui_web_next().get_or("") == "ready")
+    assert(ui_web_send("REV ✓"))
+    assert(ui_web_next().get_or("") == "REV ✓")
+    print("bridge OK")
+    return ok()
+}

@@ -97,7 +97,8 @@ impl Interval {
 pub struct FuncProof {
     pub no_overflow: HashSet<Span>,
     pub no_div_check: HashSet<Span>,
-    pub non_neg_div: HashSet<Span>,
+    /// Divisions and multiplications where neither side can be negative.
+    pub non_neg: HashSet<Span>,
     pub no_shift_check: HashSet<Span>,
     pub no_bounds_check: HashSet<Span>,
     /// Inclusive `ForRange` loops whose `hi` is strictly below `it.highest()`,
@@ -964,6 +965,9 @@ impl<'a> Prover<'a> {
                 }
             }
             BinOp::Mul => {
+                if !a.is_empty() && !b.is_empty() && a.lo >= 0 && b.lo >= 0 {
+                    self.proof.non_neg.insert(span);
+                }
                 if let Some(res) = a.mul(b) {
                     if res.contains_ty(it) {
                         self.proof.no_overflow.insert(span);
@@ -977,7 +981,7 @@ impl<'a> Prover<'a> {
                         self.proof.no_div_check.insert(span);
                     }
                     if !a.is_empty() && a.lo >= 0 && b.lo > 0 {
-                        self.proof.non_neg_div.insert(span);
+                        self.proof.non_neg.insert(span);
                     }
                 }
             }

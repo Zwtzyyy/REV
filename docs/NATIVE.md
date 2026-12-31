@@ -1,5 +1,8 @@
 # Native application development
 
+For new apps, use the [`app` and `view` syntax](UI.md). The functions below are
+the older, lower-level way.
+
 ## Windows desktop
 
 Use `rev build --windowed main.rev -o main.exe` to build a Win32 desktop
@@ -45,3 +48,11 @@ panics. A closed channel drains queued messages before yielding none.
 The table lock serializes independent operations and receivers still poll
 when empty. This implementation favors lifetime checks over lock-free access.
 See [OS components](SYSTEMS.md) for freestanding targets.
+
+### Native gradients on Windows
+
+After ui_style, call `ui_surface(id, 0x5e38bd, 0x156c84, 16)` to draw a horizontal
+gradient with a corner radius in pixels. Call ui_style again to reset it.
+Only programs using this API link Windows GradientFill.
+
+[Optional HTML and CSS via WebView2](WEBVIEW.md)

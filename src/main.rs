@@ -5,11 +5,13 @@ mod builtins;
 mod check;
 mod codegen;
 mod diag;
+mod font;
 mod hir;
 mod lexer;
 mod own;
 mod parser;
 mod prove;
+mod ui;
 
 use diag::{Diag, Source, Span};
 use std::path::{Path, PathBuf};
@@ -25,8 +27,13 @@ REV compiler by Zwtzy
   rev run <file.rev> [args...]  build and run; args go to the program
   rev build <file.rev> [-o out] build a native program
   rev test <file.rev>           run all `test \"...\" { ... }` blocks
-  rev check <file.rev>          report errors only
+  rev check [--json] <file.rev>          report errors only
+  rev inspect <file.rev> [steps] print an app's layout without opening a window
   rev emit-c <file.rev>         print the generated C
+
+Steps for inspect run in order, with simulated time:
+  --click <label>  --hover <label>  --type <text>  --key <name>  --tab  --wait <ms>
+  --size <W>x<H>  window size     --shot <out.png>  save a picture at the end
 
 Options for run and build (for run, put them before the file):
   --debug     faster build, slower program, debug symbols
@@ -88,18 +95,31 @@ fn real_main() -> i32 {
         }
         _ => {}
     }
-    if !matches!(command.as_str(), "run" | "build" | "test" | "check" | "emit-c") {
+    if !matches!(command.as_str(), "run" | "build" | "test" | "check" | "emit-c" | "inspect") {
         println!("{USAGE}");
         return if matches!(command.as_str(), "" | "help" | "--help" | "-h") { 0 } else { 2 };
     }
     let (mut file, mut out, mut debug, mut checked, mut native) = (None, None, false, false, false);
     let mut target = "host";
+    let mut json = false;
     let mut windowed = false;
+    let inspect = command == "inspect";
+    let (mut steps, mut size, mut shot) = (String::new(), String::new(), None);
     let mut libs = vec![];
     let mut passed = vec![];
     while let Some(a) = args.next() {
         match a.as_str() {
             _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
+            "--tab" if inspect => steps.push_str("tab\n"),
+            "--click" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" if inspect => {
+                let Some(v) = args.next() else { return fail(format!("`{a}` needs a value")) };
+                match a.as_str() {
+                    "--size" => size = v,
+                    "--shot" => shot = Some(v),
+                    _ => steps += &format!("{} {}\n", &a[2..], v.replace('\n', " ")),
+                }
+            }
+            "--json" if command == "check" => json = true,
             "--freestanding" | "--uefi" => {
                 if target != "host" || !matches!(command.as_str(), "build" | "emit-c") {
                     return fail("choose one OS target with build or emit-c");
@@ -127,13 +147,23 @@ fn real_main() -> i32 {
     let Some(file) = file else { return fail("give a source file, as in `rev run hello.rev`") };
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
+        Err(e) if json => {
+            let src = Source::new(file, String::new());
+            println!("{}", src.json(&[Diag::new("E0002", Span {lo:0,hi:0}, e.to_string())]));
+            return 2;
+        }
         Err(e) => return fail(format!("cannot read {file}: {e}")),
     };
     let src = Source::new(file.replace('\\', "/"), text);
-    let prog = match analyse(&src, command == "test") {
+    let mut bundles = vec![];
+    let prog = match analyse(&src, command == "test", &mut bundles) {
         Ok(p) => p,
         Err(mut diags) => {
             diags.sort_by_key(|d| d.span.lo);
+            if json {
+                println!("{}", src.json(&diags));
+                return 1;
+            }
             for d in &diags {
                 eprintln!("{}", src.render(d));
             }
@@ -143,6 +173,7 @@ fn real_main() -> i32 {
         }
     };
     if command == "check" {
+        if json { println!("{}", src.json(&[])); }
         return 0;
     }
     if target != "host" {
@@ -161,16 +192,41 @@ fn real_main() -> i32 {
         }
     }
     let proof = prove::prove(&prog);
-    let c = codegen::generate(&prog, &src, &proof, target);
+    let mut c = codegen::generate(&prog, &src, &proof, target);
+    let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
+    if c.contains("#define REV_VIEW\n") {
+        // Programs read plain font files, so packed ones are unpacked here.
+        for (i, (name, path)) in bundles.iter_mut().enumerate() {
+            let low = name.to_ascii_lowercase();
+            if command != "emit-c" && (low.ends_with(".woff2") || low.ends_with(".woff")) {
+                let data = std::fs::read(&*path).ok().and_then(|d| font::unpack(&d));
+                let plain = temp.join(format!("font{i}.ttf"));
+                let Some(data) = data else { return fail(format!("{name} is not a font Rev can read")) };
+                if let Err(e) = std::fs::create_dir_all(&temp).and_then(|_| std::fs::write(&plain, data)) {
+                    return fail(format!("cannot write {}: {e}", plain.display()));
+                }
+                *path = plain;
+            }
+        }
+        c = c.replace("/* REV_BUNDLES */", &bundle_c(&bundles));
+    }
+    if inspect {
+        if !c.contains("#define REV_VIEW\n") {
+            return fail("there is no `app` in this program to inspect");
+        }
+        c.insert_str(0, "#define REV_INSPECT\n");
+        if !steps.lines().last().is_some_and(|l| l.starts_with("wait")) {
+            steps += "wait 1000\n";
+        }
+    }
     if command == "emit-c" {
         print!("{c}");
         return 0;
     }
-    let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&temp) {
         return fail(format!("cannot create {}: {e}", temp.display()));
     }
-    let exe = if command == "run" || command == "test" {
+    let exe = if command == "run" || command == "test" || inspect {
         temp.join(format!("program{}", std::env::consts::EXE_SUFFIX))
     } else {
         out.unwrap_or_else(|| Path::new(&file).with_extension(match target { "uefi" => "efi", "freestanding" => "o", _ => std::env::consts::EXE_EXTENSION }))
@@ -183,7 +239,9 @@ fn real_main() -> i32 {
     let code = match built {
         Err(e) => fail(e),
         Ok(()) if command == "build" => 0,
-        Ok(()) => match Command::new(&exe).args(&passed).status() {
+        Ok(()) => match Command::new(&exe).args(&passed).envs(inspect.then_some([
+            ("REV_INSPECT_STEPS", steps), ("REV_INSPECT_SIZE", size),
+        ]).into_iter().flatten()).envs(shot.map(|s| ("REV_INSPECT_SHOT", s))).status() {
             Ok(s) => s.code().unwrap_or(101),
             Err(e) => fail(format!("cannot start the program: {e}")),
         },
@@ -193,9 +251,9 @@ fn real_main() -> i32 {
 }
 
 /// Later stages run only if earlier ones found nothing wrong.
-fn analyse(src: &Source, test_mode: bool) -> Result<hir::Program, Vec<Diag>> {
+fn analyse(src: &Source, test_mode: bool, bundles: &mut Vec<(String, PathBuf)>) -> Result<hir::Program, Vec<Diag>> {
     let mut seen = std::collections::HashSet::new();
-    let mut tree = parse_file(Path::new(&src.name), src, &mut seen)?;
+    let mut tree = parse_file(Path::new(&src.name), src, &mut seen, bundles)?;
     let _ = &mut tree.imports;
     if test_mode {
         let tests = std::mem::take(&mut tree.tests);
@@ -265,6 +323,7 @@ fn parse_file(
     path: &Path,
     src: &Source,
     seen: &mut std::collections::HashSet<PathBuf>,
+    bundles: &mut Vec<(String, PathBuf)>,
 ) -> Result<ast::Program, Vec<Diag>> {
     if let Ok(canon) = std::fs::canonicalize(path) {
         if !seen.insert(canon) {
@@ -280,6 +339,10 @@ fn parse_file(
         return Err(parse_errors);
     }
     let base = path.parent().unwrap_or_else(|| Path::new("."));
+    for (name, span) in std::mem::take(&mut tree.bundles) {
+        add_bundle(&name.replace('\\', "/"), &base.join(&name), bundles)
+            .map_err(|e| vec![Diag::new("E0002", span, format!("cannot bundle `{name}`: {e}"))])?;
+    }
     let imports = std::mem::take(&mut tree.imports);
     for (rel, span) in imports {
         let mut target = base.join(&rel);
@@ -290,11 +353,9 @@ fn parse_file(
             vec![Diag::new("E0002", span, format!("cannot import `{}`: {e}", target.display()))]
         })?;
         let child_src = Source::new(target.to_string_lossy().replace('\\', "/"), text);
-        let child = parse_file(&target, &child_src, seen).map_err(|diags| {
-            for d in &diags {
-                eprintln!("{}", child_src.render(d));
-            }
-            diags
+        let child = parse_file(&target, &child_src, seen, bundles).map_err(|diags| {
+            diags.into_iter().map(|d| Diag::new(d.code, span,
+                format!("in {}: {}", child_src.name, d.msg))).collect::<Vec<_>>()
         })?;
         tree.structs.extend(child.structs);
         tree.enums.extend(child.enums);
@@ -304,7 +365,42 @@ fn parse_file(
     Ok(tree)
 }
 
+/// Collects a file, or every file of a folder, under the name the program uses.
+fn add_bundle(name: &str, path: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+    if path.is_dir() {
+        let mut inside = std::fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        inside.sort_by_key(|e| e.file_name());
+        for e in inside {
+            add_bundle(&format!("{}/{}", name.trim_end_matches('/'), e.file_name().to_string_lossy()), &e.path(), out)?;
+        }
+    } else {
+        std::fs::File::open(path)?;
+        if !out.iter().any(|b| b.0 == name) {
+            out.push((name.into(), std::path::absolute(path)?));
+        }
+    }
+    Ok(())
+}
+
+/// The assembler copies the files in, so the C compiler never has to read them.
+fn bundle_c(list: &[(String, PathBuf)]) -> String {
+    let (mut data, mut table) = (String::new(), String::new());
+    for (i, (name, path)) in list.iter().enumerate() {
+        let path = path.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
+        data += &format!(
+            "__asm__(\".section .rdata,\\\"dr\\\"\\n.balign 16\\n.globl rvb{i}\\nrvb{i}:\\n.incbin \\\"{path}\\\"\\n.globl rve{i}\\nrve{i}:\\n.byte 0\\n.text\\n\");\nextern const unsigned char rvb{i}[], rve{i}[];\n");
+        table += &format!("{{{}, rvb{i}, rve{i}}}, ", codegen::c_string(name));
+    }
+    format!("{data}static const rvw_file rvw_files[] = {{{table}{{0}}}};\n")
+}
+
 fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, windowed: bool, libs: &[String]) -> Result<(), String> {
+    let web = code.contains("#define REV_WEBVIEW\n");
+    let sdk = std::env::var_os("REV_WEBVIEW2_SDK").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/wv/build/native"));
+    if web && !sdk.join("include/WebView2.h").is_file() {
+        return Err("WebView2 SDK missing. Set REV_WEBVIEW2_SDK to its build/native directory.".into());
+    }
     let c_file = temp.join("program.c");
     std::fs::write(&c_file, code).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
     let choices = match std::env::var("REV_CC") {
@@ -331,8 +427,21 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         if cfg!(windows) {
             cmd.arg("-static");
             if windowed { cmd.arg("-mwindows"); }
+            if web {
+                cmd.arg("-I").arg(sdk.join("include")).arg(sdk.join("x64/WebView2Loader.dll"))
+                    .args(["-lole32", "-lshell32", "-luuid"]);
+            }
             if code.contains("#define REV_NET\n") {
                 cmd.arg("-lws2_32");
+            }
+            if code.contains("#define REV_DRAW\n") {
+                cmd.arg("-lgdiplus");
+            }
+            if code.contains("#define REV_SURFACE\n") {
+                cmd.arg("-lmsimg32");
+            }
+            if code.contains("#define REV_VIEW\n") {
+                cmd.args(["-luser32", "-lgdi32", "-ladvapi32"]);
             }
             if code.contains("#define REV_IMAGES\n") {
                 cmd.args(["-lwindowscodecs", "-lole32", "-lcomdlg32", "-luuid"]);
@@ -349,7 +458,20 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         match cmd.output() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("cannot run {cc}: {e}")),
-            Ok(o) if o.status.success() => return Ok(()),
+            Ok(o) if o.status.success() => {
+                if web {
+                    let dll = sdk.join("x64/WebView2Loader.dll");
+                    let dest = exe.with_file_name("WebView2Loader.dll");
+                    if dest.exists() {
+                        if std::fs::read(&dest).ok() != std::fs::read(&dll).ok() {
+                            return Err("different WebView2Loader.dll already exists in output directory".into());
+                        }
+                    } else {
+                        std::fs::copy(dll, dest).map_err(|e| e.to_string())?;
+                    }
+                }
+                return Ok(());
+            }
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stderr);
                 return Err(format!("the C compiler failed. If the output file is not in use, this is a bug in Rev, not in your program.\n{text}"));

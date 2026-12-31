@@ -15,7 +15,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
-#if defined(REV_UI) || defined(REV_COMPUTE)
+#if defined(REV_UI) || defined(REV_COMPUTE) || defined(REV_VIEW)
 #include <windows.h>
 #include <mmsystem.h>
 #endif
@@ -249,7 +249,7 @@ static __attribute__((unused)) void rev_put_float(rev_str *out, double v, bool i
  * holds the error message instead when they return false. */
 
 #ifdef _WIN32
-#if !defined(REV_NET) && !defined(REV_UI) && !defined(REV_COMPUTE)
+#if !defined(REV_NET) && !defined(REV_UI) && !defined(REV_COMPUTE) && !defined(REV_VIEW)
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int, const char *, int *);
 __declspec(dllimport) wchar_t *__stdcall GetCommandLineW(void);
@@ -1200,6 +1200,9 @@ static LRESULT CALLBACK rev_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         rev_draw_item((DRAWITEMSTRUCT *)lp);
         return TRUE;
     case WM_SIZE:
+#ifdef REV_WEBVIEW
+        if(wp!=SIZE_MINIMIZED) rev_web_resize(hwnd);
+#endif
         if (wp != SIZE_MINIMIZED) rev_ui_resize(hwnd);
         return 0;
     case WM_GETMINMAXINFO:
@@ -1227,6 +1230,13 @@ static LRESULT CALLBACK rev_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return (LRESULT)(msg == WM_CTLCOLORSTATIC ? rev_ui_bg_brush : rev_ui_ctrl_brush);
     }
     case WM_DESTROY:
+        if(hwnd==rev_frame_window) rev_timer_stop();
+#ifdef REV_DRAW
+        rev_draw_cleanup(hwnd);
+#endif
+#ifdef REV_WEBVIEW
+        rev_web_close(hwnd);
+#endif
         for(int i=1;i<rev_ui_count;i++) {
             if(GetParent(rev_ui_ctrls[i])==hwnd) {
                 if(rev_styles[i].font) DeleteObject(rev_styles[i].font);
@@ -1346,7 +1356,14 @@ REV_API int64_t rev_ui_poll(int line, int col) {
     (void)line; (void)col;
     if (rev_ui_ev_head == rev_ui_ev_tail) {
         MSG msg;
-        if (GetMessageW(&msg, NULL, 0, 0) <= 0) return -1;
+        if(rev_frame_timer && !IsIconic(rev_frame_window)) {
+            if(rev_wait_tick(line,col)) {
+                if(!PeekMessageW(&msg,NULL,0,0,PM_NOREMOVE)) return -2;
+                rev_ui_push_ev(-2);
+            }
+            if(!PeekMessageW(&msg,NULL,0,0,PM_REMOVE)) return 0;
+            if(msg.message==WM_QUIT) return -1;
+        } else if (GetMessageW(&msg, NULL, 0, 0) <= 0) return -1;
         if(!msg.hwnd || !IsDialogMessageW(GetAncestor(msg.hwnd,GA_ROOT),&msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

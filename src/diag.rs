@@ -65,6 +65,33 @@ impl Source {
         self.text[start..].lines().next().unwrap_or("")
     }
 
+    pub fn json(&self, diagnostics: &[Diag]) -> String {
+        fn quote(s: &str) -> String {
+            let mut out = String::from("\"");
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    _ => out.push(ch),
+                }
+            }
+            out.push('"');
+            out
+        }
+        let items = diagnostics.iter().map(|d| {
+            let location = if self.text.get(d.span.lo..d.span.hi).is_some() {
+                let (line, col) = self.pos(d.span.lo);
+                format!(r#""line":{line},"column":{col},"start":{},"end":{}"#, d.span.lo, d.span.hi)
+            } else {
+                String::from(r#""line":null,"column":null,"start":null,"end":null"#)
+            };
+            format!(r#"{{"code":{},"message":{},"help":{},{location}}}"#,
+                quote(d.code), quote(&d.msg), d.help.as_deref().map(quote).unwrap_or_else(|| "null".into()))
+        }).collect::<Vec<_>>().join(",");
+        format!(r#"{{"file":{},"ok":{},"diagnostics":[{}]}}"#, quote(&self.name), diagnostics.is_empty(), items)
+    }
+
     pub fn render(&self, d: &Diag) -> String {
         let (line, col) = self.pos(d.span.lo);
         let mut marks = vec![(d.span, '^', d.label.as_str())];

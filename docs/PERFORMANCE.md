@@ -44,9 +44,47 @@ builds, G++ -O3 with static linkage on Windows and rustc opt-level=3 with
 symbols stripped. For the larger C++ suite use python bench/bench.py 5,
 which reports the fastest run instead of the median.
 
+Result of `python bench/bench.py 7` on 31 December 2026. A ratio below 1 means
+REV was faster:
+
+```text
+             Rev s   C++ s  ratio   Rev MB   C++ MB   Rev KB   C++ KB   (time, peak memory, file size)
+collatz      0.331   0.295   1.12      4.3      4.3       20       46
+fib          0.010   0.412   0.02      4.3      4.3       23       47
+join         0.087   0.189   0.46     24.7     52.5       24      236
+matmul       0.105   0.128   0.82     30.0     29.3       24      232
+nbody        0.414   0.445   0.93      4.4      4.4       24      163
+replace      0.021   0.053   0.41     11.7     12.6       24      231
+sieve        0.185   0.200   0.93     53.8     72.0       20      231
+strings      0.116   0.271   0.43    144.0    309.6       22      235
+```
+
+Collatz is behind because REV checks every addition for overflow and C++ does not.
+
+Two things the compiler does for loops like these: a multiplication and addition
+by constants is checked with one comparison, and a loop that adds up scaled rows
+runs four rows at a time. REV can do the second because two lists never share
+memory. The additions keep their order, so results are the same to the last bit.
+
 ## GPU measurement
 
 Run `rev run examples/compute.rev`. The timer excludes device setup and
 OpenCL kernel compilation. The GPU measurement includes dispatch and host
 readback. CPU and GPU must produce identical bytes. On this RTX 5070 a
 1,600 × 1,000 test took 67.95 ms on CPU and 10.91 ms on GPU in one run.
+
+## Windows UI memory budget
+
+Target below 45,000,000 bytes for both peak private commit and summed
+working sets of the entire application process tree. Use a disposable test
+instance of a native REV window. Install psutil and pywin32, then run
+`python bench/ui_memory.py path/to/app.exe` with optional numeric button IDs.
+The harness starts the app suspended inside a Windows job, shows the window
+offscreen, drives the specified buttons, resizes and closes it. An exit
+code of 1 indicates an exceeded budget or a failed measurement.
+
+Windows records peak job commit. Working sets are sampled about every 10 ms
+with an additional peak counter for the root. Shared pages may be counted
+multiple times and short helper-process peaks may be missed. GPU memory
+and external services are outside the measurement. Test each real workload.
+WebView2 and GPU compute are optional and exceed this target in local tests.

@@ -1,0 +1,16 @@
+view typed(items: [str], mut n: int, name: str) {
+    text("a", size: true) # error: E0109
+    text("a", color: "red") # error: E0107
+    input(mut name) # error: E0304
+    input(mut n) # error: E0107 E0107
+    button("x") {
+        on click { missing += 1 } # error: E0104
+    }
+}
+
+fn main() {
+    var n = 0
+    app("a") {
+        typed([], n, "") # error: E0305
+    }
+}

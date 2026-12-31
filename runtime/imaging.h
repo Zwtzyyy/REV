@@ -178,10 +178,7 @@ REV_API void rev_ui_photo(int64_t id,rev_str data,int line,int col) {
     if(w>4096 || h>4096) rev_panic("use image_thumbnail before preview",line,col);
     rev_str view={.ptr=(char *)src,.len=4*w*h,.cap=0};
     rev_ui_pixels(id,view,w,h,line,col);
-    DIBSECTION dib;
-    if(!GetObjectW(rev_styles[id].bitmap,sizeof dib,&dib)) return;
-    unsigned char *p=(unsigned char *)dib.dsBm.bmBits;
-    if(!p) return;
+    unsigned char *p=rev_styles[id].pixels;
     for(UINT i=0;i<w*h;i++,p+=4) if(p[3]!=255) {
         int base=(((i%w)/12+(i/w)/12)%2) ? 58 : 40;
         for(int j=0;j<3;j++) p[j]=(p[j]*p[3]+base*(255-p[3])+127)/255;

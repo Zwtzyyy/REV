@@ -12,14 +12,15 @@ pub struct Parser {
     i: usize,
     depth: usize,
     diags: Vec<Diag>,
+    pub(crate) place: crate::ui::Place,
 }
 
 /// The error has already been recorded; the caller should recover.
-struct Failed;
-type Res<T> = Result<T, Failed>;
+pub(crate) struct Failed;
+pub(crate) type Res<T> = Result<T, Failed>;
 
 pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
-    let mut p = Parser { toks, i: 0, depth: 0, diags: vec![] };
+    let mut p = Parser { toks, i: 0, depth: 0, diags: vec![], place: Default::default() };
     let mut prog = Program::default();
     loop {
         p.skip_newlines();
@@ -37,6 +38,12 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             p.import().map(|i| prog.imports.push(i))
         } else if matches!(p.tok(), Tok::Ident(s) if s == "test") {
             p.test_block().map(|t| prog.tests.push(t))
+        } else if matches!(p.tok(), Tok::Ident(s) if s == "bundle") {
+            p.import().map(|b| prog.bundles.push(b))
+        } else if matches!(p.tok(), Tok::Ident(s) if s == "style") {
+            p.style_def().map(|f| prog.funcs.push(f))
+        } else if matches!(p.tok(), Tok::Ident(s) if s == "view") {
+            p.view().map(|f| prog.funcs.push(f))
         } else {
             p.fail(
                 "expected a function, struct, enum or import here",
@@ -47,7 +54,7 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
             if p.i == start {
                 p.i += 1;
             }
-            while !(p.is("fn") || p.is("extern") || p.is("struct") || p.is("enum") || p.is("import") || p.tok() == &Tok::Eof) {
+            while !(p.starts_view() || p.is("fn") || p.is("extern") || p.is("struct") || p.is("enum") || p.is("import") || p.tok() == &Tok::Eof) {
                 p.i += 1;
             }
         }
@@ -56,21 +63,37 @@ pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
 }
 
 impl Parser {
-    fn tok(&self) -> &Tok {
+    pub(crate) fn peek(&self, ahead: usize) -> &Tok {
+        self.toks.get(self.i + ahead).map_or(&Tok::Eof, |t| &t.tok)
+    }
+    pub(crate) fn peek_is(&self, ahead: usize, s: &str) -> bool {
+        matches!(self.peek(ahead), Tok::Sym(t) if *t == s)
+    }
+    pub(crate) fn report(&mut self, d: Diag) {
+        self.diags.push(d);
+    }
+    /// A `view` at the start of a line, for finding the next definition.
+    fn starts_view(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if s == "view" || s == "style" || s == "bundle")
+            && matches!(self.peek(1), Tok::Ident(_) | Tok::Str(_))
+            && self.i > 0
+            && self.toks[self.i - 1].tok == Tok::Newline
+    }
+    pub(crate) fn tok(&self) -> &Tok {
         &self.toks[self.i].tok
     }
-    fn span(&self) -> Span {
+    pub(crate) fn span(&self) -> Span {
         self.toks[self.i].span
     }
     fn prev(&self) -> Span {
         self.toks[self.i.saturating_sub(1)].span
     }
-    fn bump(&mut self) {
+    pub(crate) fn bump(&mut self) {
         if self.i + 1 < self.toks.len() {
             self.i += 1;
         }
     }
-    fn is(&self, s: &str) -> bool {
+    pub(crate) fn is(&self, s: &str) -> bool {
         matches!(self.tok(), Tok::Sym(t) if *t == s)
     }
     fn eat(&mut self, s: &str) -> bool {
@@ -95,7 +118,7 @@ impl Parser {
             Tok::Str(_) => "a string".into(),
         }
     }
-    fn fail<T>(&mut self, msg: impl Into<String>, help: &str) -> Res<T> {
+    pub(crate) fn fail<T>(&mut self, msg: impl Into<String>, help: &str) -> Res<T> {
         let mut d = Diag::new("E0002", self.span(), msg).label(format!("found {}", self.found()));
         if !help.is_empty() {
             d = d.help(help);
@@ -103,13 +126,13 @@ impl Parser {
         self.diags.push(d);
         Err(Failed)
     }
-    fn expect(&mut self, s: &str, place: &str) -> Res<()> {
+    pub(crate) fn expect(&mut self, s: &str, place: &str) -> Res<()> {
         if self.eat(s) {
             return Ok(());
         }
         self.fail(format!("expected `{s}` {place}"), "")
     }
-    fn ident(&mut self, what: &str) -> Res<Ident> {
+    pub(crate) fn ident(&mut self, what: &str) -> Res<Ident> {
         if let Tok::Ident(name) = self.tok() {
             let id = Ident { name: name.clone(), span: self.span() };
             self.bump();
@@ -160,9 +183,9 @@ impl Parser {
                     return Ok((path, sp));
                 }
             }
-            return self.fail("expected a plain string path after `import`", "");
+            return self.fail("expected a plain string path here", "");
         }
-        self.fail("expected a string path like `import \"math.rev\"`", "")
+        self.fail("expected a string path, as in `import \"math.rev\"`", "")
     }
 
     fn type_params(&mut self) -> Res<Vec<Ident>> {
@@ -180,7 +203,7 @@ impl Parser {
         Ok(out)
     }
 
-    fn func(&mut self) -> Res<Func> {
+    pub(crate) fn func(&mut self) -> Res<Func> {
         let is_extern = self.eat("extern");
         if is_extern {
             self.expect("fn", "after `extern`")?;
@@ -343,7 +366,7 @@ impl Parser {
         Ok(Type::Name(name))
     }
 
-    fn block(&mut self) -> Res<Block> {
+    pub(crate) fn block(&mut self) -> Res<Block> {
         self.nested(|p| {
             let open = p.span();
             p.expect("{", "to start a block")?;
@@ -390,6 +413,9 @@ impl Parser {
 
     fn stmt(&mut self) -> Res<Stmt> {
         let start = self.span();
+        if let Some(r) = self.ui_stmt() {
+            return r.map(|kind| Stmt { kind, span: start.to(self.prev()) });
+        }
         let kind = match self.tok() {
             Tok::Sym(k @ ("let" | "var")) => {
                 let var = *k == "var";
@@ -406,7 +432,7 @@ impl Parser {
             Tok::Sym("match") => self.match_stmt()?,
             Tok::Sym("while") => {
                 self.bump();
-                StmtKind::While { cond: self.expr()?, body: self.block()? }
+                StmtKind::While { cond: self.expr()?, body: self.in_loop()? }
             }
             Tok::Sym("unsafe") => {
                 self.bump();
@@ -424,18 +450,21 @@ impl Parser {
                 } else {
                     Iter::Each(lo)
                 };
-                StmtKind::For { name, iter, body: self.block()? }
+                StmtKind::For { name, iter, body: self.in_loop()? }
             }
             Tok::Sym("return") => {
+                self.check_leave("return")?;
                 self.bump();
                 let none = self.tok() == &Tok::Newline || self.is("}");
                 StmtKind::Return(if none { None } else { Some(self.expr()?) })
             }
             Tok::Sym("break") => {
+                self.check_leave("break")?;
                 self.bump();
                 StmtKind::Break
             }
             Tok::Sym("continue") => {
+                self.check_leave("continue")?;
                 self.bump();
                 StmtKind::Continue
             }
@@ -484,7 +513,7 @@ impl Parser {
         Ok(StmtKind::If { cond, then, els })
     }
 
-    fn expr(&mut self) -> Res<Expr> {
+    pub(crate) fn expr(&mut self) -> Res<Expr> {
         self.nested(|p| p.binary(0))
     }
 
@@ -557,7 +586,7 @@ impl Parser {
         }
     }
 
-    fn args(&mut self, out: &mut Vec<Arg>) -> Res<()> {
+    pub(crate) fn args(&mut self, out: &mut Vec<Arg>) -> Res<()> {
         self.bump();
         while !self.is(")") {
             let named = matches!(self.tok(), Tok::Ident(_)) && self.toks[self.i + 1].tok == Tok::Sym(":");

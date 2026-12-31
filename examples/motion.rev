@@ -1,0 +1,151 @@
+# Layout, motion and a small 3D scene. Run with: rev run examples/motion.rev
+extern fn sin(x: float) -> float
+extern fn cos(x: float) -> float
+
+struct Song {
+    name: str
+    artist: str
+    length: str
+}
+
+view nav(label: str, index: int, mut page: int) {
+    var fill = -1 # no fill
+    var color = 0x9a9a9a
+    if page == index {
+        fill = 0x2a2a2a
+        color = 0xffffff
+    }
+    button("", pad_x: 14, pad_y: 11, fill: fill, animate: 220) {
+        hover(fill: 0x222222)
+        text(label, size: 15, weight: 600, color: color, animate: 220)
+        space()
+        on click { page = index }
+    }
+}
+
+view song_row(song: Song, index: int, mut current: int) {
+    var fill = 0x1a1a1a
+    if index == current { fill = 0x2c2c2c }
+    row(key: song.name, gap: 14, pad_x: 16, pad_y: 12, fill: fill, radius: 8, animate: 260, delay: index * 35) {
+        enter(opacity: 0, y: 24)
+        hover(fill: 0x242424)
+        press(scale: 0.98)
+        on click { current = index }
+        stack(width: 40, height: 40, radius: 6, fill: 0x303030) {
+            text("{index + 1}", weight: 700, color: 0xffffff)
+        }
+        column(grow: 1, gap: 2) {
+            text(song.name, weight: 600, lines: 1)
+            text(song.artist, size: 13, color: 0x9a9a9a, lines: 1)
+        }
+        if index == current {
+            row(gap: 3, height: 18) {
+                for i in 0..4 {
+                    column(width: 3, height: 16, radius: 2, fill: 0xe8a15a) {
+                        loop(scale: 0.35, time: 260 + i * 90)
+                    }
+                }
+            }
+        }
+        text(song.length, size: 13, color: 0x9a9a9a)
+    }
+}
+
+# A twisted ring of points, turned in space and projected by hand.
+view ring(turn: float) {
+    canvas(height: 260, live: true, radius: 8, fill: 0x101010) {
+        let middle = app_width() / 2.0 - 140.0
+        for i in 0..220 {
+            let a = float(i) * 0.02856
+            let r = 1.0 + 0.32 * cos(a * 3.0 + turn)
+            let x = r * cos(a)
+            let y = 0.42 * sin(a * 3.0 + turn)
+            let z = r * sin(a)
+            let depth = z * cos(turn * 0.6) + x * sin(turn * 0.6)
+            let side = x * cos(turn * 0.6) - z * sin(turn * 0.6)
+            let near = 3.2 / (3.2 - depth)
+            let light = int(120.0 + 60.0 * depth)
+            let tint = light * 16777216 + 0xe8e4da
+            circle(middle + side * 118.0 * near, 130.0 + (y + depth * 0.28) * 100.0 * near, 3.4 * near, color: tint)
+        }
+    }
+}
+
+fn library() -> [Song] {
+    return [
+        Song(name: "Glass Harbour", artist: "Nova Tide", length: "3:42"),
+        Song(name: "Low Orbit", artist: "Kepler Youth", length: "4:10"),
+        Song(name: "Paper Lanterns", artist: "Mira Sol", length: "2:58"),
+        Song(name: "Afterimage", artist: "The Quiet Grid", length: "5:03"),
+        Song(name: "Saltwater Radio", artist: "Nova Tide", length: "3:27"),
+        Song(name: "Northern Static", artist: "Kepler Youth", length: "4:44"),
+    ]
+}
+
+fn main() {
+    let songs = library()
+    var page = 0
+    var current = 1
+    var query = ""
+    var playing = true
+    var seconds = 0
+    app("REV Motion", width: 1080, height: 720, fill: 0x141414) {
+        on key("space") { playing = not playing }
+        row(grow: 1) {
+            column(width: 216, pad: 18, gap: 6, fill: 0x101010) {
+                text("motion", size: 30, weight: 700, pad: 8)
+                nav("Library", 0, mut page)
+                nav("Visual", 1, mut page)
+                space()
+                text("Built with REV", size: 12, color: 0x707070, pad: 8)
+            }
+            column(grow: 1, pad: 24, gap: 16) {
+                if page == 0 {
+                    input(mut query, hint: "Search songs", border: 1, border_color: 0x333333) {
+                        focus(border_color: 0x9a9a9a)
+                    }
+                    scroll(gap: 8) {
+                        for i in 0..len(songs) {
+                            if contains(lower(songs[i].name), lower(query)) {
+                                song_row(songs[i], i, mut current)
+                            }
+                        }
+                    }
+                } else {
+                    text("Drawn live in 3D", size: 24, weight: 700) { enter(opacity: 0, x: -30) }
+                    ring(app_time())
+                    grid(columns: 3, gap: 14) {
+                        for i in 0..3 {
+                            column(pad: 18, gap: 6, radius: 8, fill: 0x1c1c1c, animate: 420, delay: i * 80, ease: spring) {
+                                enter(opacity: 0, scale: 0.8)
+                                hover(y: -6, fill: 0x262626)
+                                stack(width: 28, height: 28, radius: 4, fill: 0xe8a15a) {
+                                    loop(rotate: 180, time: 2400 + i * 500)
+                                }
+                                text("Card {i + 1}", weight: 600)
+                                text("Hover to lift it", size: 13, color: 0x9a9a9a)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        row(pad: 16, gap: 16, fill: 0x1c1c1c) {
+            column(grow: 1, gap: 2) {
+                text(songs[current].name, weight: 700, lines: 1)
+                text(songs[current].artist, size: 13, color: 0x9a9a9a, lines: 1)
+            }
+            text("0:{seconds / 10}{seconds % 10}", size: 13, color: 0x9a9a9a)
+            var label = "Play"
+            if playing { label = "Pause" }
+            button(label, width: 104, fill: 0xececec, color: 0x141414, ease: spring, animate: 380) {
+                hover(fill: 0xffffff, scale: 1.04)
+                press(scale: 0.94)
+                on click { playing = not playing }
+            }
+        }
+        if playing {
+            on tick(1000) { seconds = (seconds + 1) % 60 }
+        }
+    }
+}

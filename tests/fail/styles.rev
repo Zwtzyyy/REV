@@ -1,0 +1,17 @@
+style plain(colour: 1) # error: E0002
+style holds(size: 12) {
+    text("a") # error: E0002
+}
+style acts(size: 12) {
+    on click { } # error: E0002
+}
+
+fn main() {
+    app("a") {
+        text("a", style: "big") # error: E0002
+        text("a", box: 20) # error: E0002
+        image() # error: E0002
+        image("a", art: neon) # error: E0002
+        icon("a", fit: cover) # error: E0002
+    }
+}

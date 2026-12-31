@@ -1,0 +1,33 @@
+# Styles, floats, pictures and icons. Driven by tests/view.rs.
+bundle "ramp.png"
+
+fn amber() -> int { return 0xe8a15a }
+
+style base(size: 20, pad: 6, fill: amber())
+style wide(width: 200, style: base, fill: 0x202020) {
+    hover(x: 10)
+}
+
+fn main() {
+    var open = false
+    app("look", width: 400, height: 300, frame: none, radius: 12, color: 0xffffff, font: "Consolas") {
+        button("styled", height: 30, style: wide) { on click { open = not open } }
+        row(height: 40) {
+            button("", key: "menu", width: 40, height: 40, pad: 0) {
+                icon("M4 12h16M12 4a.9.9 0 0 1.9.9v2", size: 16)
+                text("tip", float: true, x: 50, opacity: 0) { hover(opacity: 1) }
+            }
+            text("after")
+        }
+        image("ramp.png")
+        image("ramp.png", key: "letters", height: 40, art: ascii, cell: 10, chars: " .#", color: amber(), fill: 0x000000)
+        image("ramp.png", key: "dots", height: 20, art: pixel, cell: 4, fit: contain)
+        image("no such.png", height: 10)
+        icon("this is not a path")
+        if open {
+            column(float: true, x: 100, y: 100, width: 80, pad: 10, fill: 0x303030) {
+                button("inside") { on click { open = false } }
+            }
+        }
+    }
+}

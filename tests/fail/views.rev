@@ -1,0 +1,30 @@
+view bad(mut n: int, name: str) {
+    text("a", colour: 1) # error: E0002
+    row(columns: 2) { } # error: E0002
+    column(align: middle) { } # error: E0002
+    text() # error: E0002
+    input(name) # error: E0002
+    button("a", pad: 1, pad: 2) # error: E0002
+    hover(scale: 2) # error: E0002
+    on clik { n += 1 } # error: E0002
+    on click { n += 1 } # error: E0002
+    row { return } # error: E0002
+    for i in 0..3 {
+        row {
+            continue # error: E0002
+        }
+    }
+    text("a") {
+        hover(width: 2) # error: E0002
+    }
+}
+
+view value() -> int { # error: E0002
+}
+
+fn main() {
+    row { } # error: E0002
+    app("a") {
+        return # error: E0002
+    }
+}
