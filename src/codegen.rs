@@ -237,8 +237,11 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
         if live { defs.push_str("#define REV_LIVE\n"); }
         if bodies.iter().any(|b| b.2.contains("rev_view_input(")) { defs.push_str("#define REV_TYPES\n"); }
-        let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
-        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_LIVE_IMPL */", if live { include_str!("../runtime/live.h") } else { "" }).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
+        let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h"),
+            if cfg!(windows) { "" } else { include_str!("../runtime/emoji.h") }].concat();
+        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_UNIX */", if cfg!(windows) { "" } else { include_str!("../runtime/unix.h") })
+            .replace("/* REV_X11 */", &if cfg!(windows) { String::new() } else { include_str!("../runtime/x11.h").replace("/* REV_TYPING */", include_str!("../runtime/typing.h")) })
+            .replace("/* REV_LIVE_IMPL */", if live { include_str!("../runtime/live.h") } else { "" }).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
     } else {
         String::new()
     };

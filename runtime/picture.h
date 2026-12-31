@@ -6,29 +6,52 @@
 
 static const rvw_file *rvw_bundled(const wchar_t *name) {
     char u[1024];
+#ifdef _WIN32
     if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, u, sizeof u, NULL, NULL)) return NULL;
+#else
+    int len = (int)wcslen(name);
+    if (len > 250) return NULL;
+    u[rvo_utf8(name, len, u)] = 0;
+#endif
     for (char *c = u; *c; c++) if (*c == '\\') *c = '/';
     for (const rvw_file *f = rvw_files; f->name; f++) if (!strcmp(f->name, u)) return f;
     return NULL;
 }
-typedef struct { const uint8_t *d; size_t n; const void *mapped; } rvw_data;
+typedef struct { const uint8_t *d; size_t n; const void *mapped; size_t whole; } rvw_data;
 static rvw_data rvw_open(const wchar_t *src) {
     const rvw_file *f = rvw_bundled(src);
     rvw_data o = {0};
     if (f) return (rvw_data){f->data, (size_t)(f->end - f->data)};
+#ifdef _WIN32
     HANDLE h = CreateFileW(src, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     LARGE_INTEGER n;
     if (h == INVALID_HANDLE_VALUE) return o;
     HANDLE m = GetFileSizeEx(h, &n) && n.QuadPart > 0 && n.QuadPart < 1 << 30 ? CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL) : NULL;
     if (m) { o.d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); o.n = (size_t)n.QuadPart; o.mapped = o.d; CloseHandle(m); }
     CloseHandle(h);
+#else
+    int len = (int)wcslen(src);
+    char *path = rvw_mem(NULL, (size_t)len * 4 + 1);
+    path[rvo_utf8(src, len, path)] = 0;
+    o.d = rvo_map(path, &o.n); o.mapped = o.d; o.whole = o.n;
+    free(path);
+#endif
     /* The picture of a song is its cover. */
     rvm_tags t;
     if (o.d && !rvd_kind(o.d, o.n, &(int){0}, &(int){0}) && rvm_read(o.d, o.n, &t)) { o.d = t.cover; o.n = t.cover_len; }
     return o;
 }
-static void rvw_shut(rvw_data d) { if (d.mapped) UnmapViewOfFile(d.mapped); }
+static void rvw_shut(rvw_data d) {
+#ifdef _WIN32
+    if (d.mapped) UnmapViewOfFile(d.mapped);
+#else
+    if (d.mapped) munmap((void *)d.mapped, d.whole);
+#endif
+}
 
+#ifndef _WIN32
+static bool rvw_other(rvw_data d, int *w, int *h, const rvd_sink *sink) { (void)d; (void)w; (void)h; (void)sink; return false; }
+#else
 /* Windows reads the formats REV does not. It is only loaded if one turns up. */
 static bool rvw_other(rvw_data d, int *w, int *h, const rvd_sink *sink) {
     static const GUID cls = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
@@ -73,6 +96,7 @@ static bool rvw_other(rvw_data d, int *w, int *h, const rvd_sink *sink) {
     IWICImagingFactory_Release(wic);
     return ok;
 }
+#endif
 static void rvw_natural(rvw_node *n) {
     if (n->pic_w) return;
     n->pic_w = n->pic_h = -1;
@@ -83,8 +107,19 @@ static void rvw_natural(rvw_node *n) {
 }
 
 /* Pixels get pages of their own, zeroed, so they go straight back when done. */
+#ifdef _WIN32
 static void *rvw_pages(size_t n) { void *p = VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); if (!p) rev_panic_memory(); return p; }
 static void rvw_unpage(void *p) { if (p) VirtualFree(p, 0, MEM_RELEASE); }
+#else
+/* The size goes in front, as munmap wants it back. */
+static void *rvw_pages(size_t n) {
+    uint8_t *p = mmap(NULL, n + 64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) rev_panic_memory();
+    *(size_t *)p = n + 64;
+    return p + 64;
+}
+static void rvw_unpage(void *p) { if (p) munmap((uint8_t *)p - 64, *(size_t *)((uint8_t *)p - 64)); }
+#endif
 
 /* ---- shrinking as it is read ---- */
 typedef struct {

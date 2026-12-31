@@ -89,7 +89,7 @@ again when the engine, the options or the C compiler change. On 31 December 2026
 `examples/motion.rev` went from 5.6 to 0.85 seconds. `--checked` and `--native` still
 compile everything together.
 
-On Windows, `rev run`, `rev test` and `rev inspect` also cut the program itself into
+`rev run`, `rev test` and `rev inspect` also cut the program itself into
 parts and compile only the parts that an edit changed. Time until the program is
 ready to start, on the same day and computer:
 

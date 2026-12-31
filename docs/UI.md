@@ -1,6 +1,6 @@
 # UI: `app` and `view`
 
-Windows only for now. The syntax is new and may change.
+For Windows and Linux. The syntax is new and may change.
 
 ```rev
 view counter(label: str, mut n: int) {
@@ -55,7 +55,7 @@ moves things from their old look to the new one by itself.
 | `slider(mut volume)` | changes an `int` or `float` between `min` (0) and `max` (1), in jumps of `step` |
 | `canvas` | free drawing, see below |
 | `space()` | takes up free space |
-| `image("sky.jpg")` | a bundled file or one on disk; PNG, JPEG and whatever else Windows can open; a song shows its cover |
+| `image("sky.jpg")` | a bundled file or one on disk; PNG, JPEG and on Windows whatever else it can open; a song shows its cover |
 | `icon("M4 12h16")` | an SVG path, so icons from most icon sets can be pasted in |
 
 `column`, `row` and the others may drop empty parentheses: `row { ... }`.
@@ -110,7 +110,8 @@ Menus, tooltips and dialogs are floats.
 ## Your own look
 
 Nothing about the look is fixed. An app that sets nothing gets flat greys and
-the Windows font. Name a set of properties once and use it anywhere:
+the font of the system. `font: "monospace"`, `"serif"` and `"sans-serif"` work on
+every system. Name a set of properties once and use it anywhere:
 
 ```rev
 style pill(height: 42, pad_x: 22, radius: 21, fill: 0x202020, animate: 180) {
@@ -191,7 +192,7 @@ If the user has turned animations off in Windows, changes are immediate.
 | `on drop { }` | it was let go after a drag, or a `slider` was |
 | `on change { }` | in an `input` or `slider` |
 | `on submit { }` | in an `input`; Enter, or Ctrl+Enter with several lines |
-| `on key("ctrl+s") { }` | anywhere; not while typing in an `input` |
+| `on key("ctrl+s") { }` | anywhere; while typing in an `input` only F keys and Ctrl shortcuts that typing does not use |
 | `on tick(1000) { }` | repeats while it is part of the window |
 
 Keys are a letter, digit, `space enter escape left right up down home end

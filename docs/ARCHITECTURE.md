@@ -19,6 +19,8 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `runtime/shape.h` | text: picks fonts, joins and orders letters, breaks lines |
 | `runtime/decode.h` | PNG and JPEG, a row at a time |
 | `runtime/sound.h`, `runtime/tags.h`, `runtime/pick.h` | playing songs, reading their tags and covers, choosing a folder |
+| `runtime/unix.h`, `runtime/x11.h` | Linux: files and fonts, the window. Both libraries are loaded at run time |
+| `runtime/typing.h`, `runtime/emoji.h` | Linux: the typing box, and emoji fonts made of pictures |
 | `src/starter.rev` | the app that `rev new --app` makes |
 | `tools/portable.py` | packs REV with the parts of GCC it needs |
 | `src/font.rs` | unpacks WOFF and WOFF2 while building |

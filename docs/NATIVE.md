@@ -42,8 +42,8 @@ decoders Windows has: MP3, FLAC, M4A, AAC, WMA and WAV.
 if there is one, and `image(path)` shows it. Songs follow the user to another
 speaker or headphones. There is no gapless playback yet, and Ogg tags are not read.
 
-`pick_folder(title)` opens the Windows window for choosing a folder and gives an
-`Option[str]`.
+`pick_folder(title)` opens the system's window for choosing a folder and gives an
+`Option[str]`. On Linux it needs `zenity` or `kdialog`, which most desktops have.
 
 ## Compute
 

@@ -661,10 +661,10 @@ REV_API int64_t rev_random(int64_t lo, int64_t hi, int line, int col) {
 }
 
 REV_FN bool rev_blank(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-/* A view into `s`; only for use inside the runtime. */
-REV_API rev_str rev_view_trim(rev_str s) {
-    const char *p = rev_str_ptr(&s);
-    int64_t n = rev_str_len(s);
+/* A view into `s`, which must stay where it is: short text is inside it. */
+REV_FN rev_str rev_view_trim(const rev_str *s) {
+    const char *p = rev_str_ptr(s);
+    int64_t n = rev_str_len(*s);
     while (n && rev_blank(p[0])) p++, n--;
     while (n && rev_blank(p[n - 1])) n--;
     return (rev_str){(char *)p, n, 0};
@@ -682,7 +682,8 @@ REV_API int64_t rev_find(rev_str s, rev_str what, int64_t from) {
     return -1;
 }
 REV_API bool rev_parse_int(rev_str s, int64_t *out, int line, int col) {
-    s = rev_view_trim(s);
+    const rev_str whole = s;
+    s = rev_view_trim(&whole);
     bool neg = s.len && s.ptr[0] == '-';
     int64_t v = 0;
     if (s.len == neg) return false;
@@ -696,7 +697,8 @@ REV_API bool rev_parse_int(rev_str s, int64_t *out, int line, int col) {
 }
 REV_API bool rev_parse_hex(rev_str s, int64_t *out, int line, int col) {
     (void)line; (void)col;
-    s = rev_view_trim(s);
+    const rev_str whole = s;
+    s = rev_view_trim(&whole);
     int64_t n = rev_str_len(s);
     const char *p = rev_str_ptr(&s);
     if (n >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; n -= 2; }
@@ -714,7 +716,8 @@ REV_API bool rev_parse_hex(rev_str s, int64_t *out, int line, int col) {
     return true;
 }
 REV_API bool rev_parse_float(rev_str s, double *out, int line, int col) {
-    s = rev_view_trim(s);
+    const rev_str whole = s;
+    s = rev_view_trim(&whole);
     char buf[512];
     if (!s.len || s.len >= (int64_t)sizeof buf) return false;
     for (int64_t i = 0; i < s.len; i++)
@@ -779,7 +782,8 @@ REV_API rev_str rev_join(L_rev_str l, rev_str sep, int line, int col) {
     return r;
 }
 REV_API rev_str rev_trim(rev_str s, int line, int col) {
-    s = rev_view_trim(s);
+    const rev_str whole = s;
+    s = rev_view_trim(&whole);
     return rev_copy(s.ptr, s.len);
 }
 /* Letters outside a-z and A-Z are left alone. */

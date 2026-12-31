@@ -1,9 +1,16 @@
-/* The Windows window for choosing a folder. */
+/* The system's own window for choosing a folder. */
+#ifdef _WIN32
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
 #include <initguid.h>
 #include <shobjidl.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 REV_API bool rev_pick_folder(rev_str title, rev_str *out, int line, int col) {
     (void)line; (void)col;
     if (getenv("REV_INSPECT_STEPS")) {
@@ -14,6 +21,48 @@ REV_API bool rev_pick_folder(rev_str title, rev_str *out, int line, int col) {
         free(s);
         return answered;
     }
+#ifndef _WIN32
+    /* Desktops come with one of these two. Neither is started through a shell. */
+    extern char **environ;
+    char *t = rev_path(title), *path = NULL;
+    size_t len = 0;
+    int code = 127;
+    for (int turn = 0; turn < 2 && code == 127; turn++) {
+        char *const gnome[] = {"zenity", "--file-selection", "--directory", "--title", t ? t : "", NULL};
+        char *const kde[] = {"kdialog", "--title", t ? t : "", "--getexistingdirectory", NULL};
+        const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+        char *const *how = (desktop && strstr(desktop, "KDE")) == !turn ? kde : gnome;
+        int ends[2];
+        pid_t pid;
+        posix_spawn_file_actions_t to;
+        if (pipe(ends)) break;
+        fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+        fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+        posix_spawn_file_actions_init(&to);
+        posix_spawn_file_actions_adddup2(&to, ends[1], 1);
+        bool ran = !posix_spawnp(&pid, how[0], &to, NULL, how, environ);
+        posix_spawn_file_actions_destroy(&to);
+        close(ends[1]);
+        len = 0;
+        for (ssize_t n = 1; ran && n > 0;) {
+            char *more = realloc(path, len + 4096);
+            if (!more) rev_panic_memory();
+            path = more;
+            do n = read(ends[0], path + len, 4096); while (n < 0 && errno == EINTR);
+            if (n > 0) len += (size_t)n;
+        }
+        close(ends[0]);
+        int end = 0;
+        while (ran && waitpid(pid, &end, 0) < 0 && errno == EINTR) {}
+        code = ran && WIFEXITED(end) ? WEXITSTATUS(end) : 127;
+    }
+    free(t);
+    if (code == 127) { free(path); rev_panic("choosing a folder needs `zenity` or `kdialog`, and neither is installed", line, col); }
+    while (len && path[len - 1] == '\n') len--;
+    bool ok = code == 0 && len && rev_is_utf8((unsigned char *)path, (int64_t)len);
+    if (ok) { rev_drop_str(out); *out = rev_copy(path, (int64_t)len); }
+    free(path);
+#else
     bool ok = false;
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     IFileOpenDialog *d = NULL;
@@ -34,5 +83,6 @@ REV_API bool rev_pick_folder(rev_str title, rev_str *out, int line, int col) {
         IFileOpenDialog_Release(d);
     }
     if (SUCCEEDED(com)) CoUninitialize();
+#endif
     return ok;
 }

@@ -1,5 +1,5 @@
 //! Drives `app` programs through `rev inspect`, where time is simulated.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::process::Command;
 
@@ -18,7 +18,8 @@ fn clicks_reach_the_right_element() {
     assert_eq!(out, "closed 1 2 3\n");
     assert!(!tree.contains("OVERFLOWS"), "{tree}");
     // Fixed button, 10 gap, then the text takes what is left of 400 - 2 * 10.
-    assert!(tree.contains("text \"A is 1\" at 100,20 size 290x20"), "{tree}");
+    // How high a line is depends on the font the system has.
+    assert!(tree.contains("text \"A is 1\" at 100,20 size 290x2"), "{tree}");
 }
 
 #[test]
@@ -127,7 +128,9 @@ fn elements_leave_and_pictures_fade() {
     let (_, tree) = controls(&["--click", "toggle", "--wait", "150"]);
     assert!(tree.lines().any(|l| l.contains("row at") && l.ends_with(" leaving")), "{tree}");
     // What leaves takes up no room any more.
-    assert!(tree.contains("image \"ramp.png\" at 10,363"), "{tree}");
+    let (_, gone) = controls(&["--click", "toggle", "--wait", "900"]);
+    let picture = |tree: &str| tree.lines().find(|l| l.contains("image \"ramp.png\"")).unwrap().to_string();
+    assert_eq!(picture(&tree), picture(&gone), "{tree}");
     let (_, tree) = controls(&["--click", "next", "--wait", "150"]);
     assert_eq!(tree.lines().filter(|l| l.trim().starts_with("image") && !l.ends_with(" leaving")).count(), 1, "{tree}");
     assert_eq!(tree.matches(" leaving").count(), 1, "{tree}");
@@ -201,6 +204,7 @@ fn long_lists_make_only_what_is_seen() {
     assert!(tree.contains("\"row 9999\"") && tree.contains("text \"Foot\" at 10,324"), "{tree}");
 }
 
+#[cfg(windows)]
 #[test]
 fn songs_play_and_tell_about_themselves() {
     // A quiet WAV file of three seconds, with tags and a cover.

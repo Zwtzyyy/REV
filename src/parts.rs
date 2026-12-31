@@ -173,7 +173,7 @@ fn plan(code: &Code, inspect: bool, files: &str, files_key: String) -> Option<Ve
 
     // Lines are data of their own, as they change with every edit above a function.
     let lines: String = code.bodies.iter().map(|(name, line, _)| format!(".globl rl_{name}\n.balign 4\nrl_{name}: .long {line}\n")).collect();
-    out.push(Source { assembly: true, ..c(format!(".section .rdata,\"dr\"\n{lines}")) });
+    out.push(Source { assembly: true, ..c(format!(".section {READ_ONLY}\n{lines}")) });
     let start = pool.complete(&format!(
         "void rev_base_start(int argc, char **argv);\nint rev_base_finish(void);\nint rev_base_failed(rev_str why);\n\
          __attribute__((cold, noreturn)) void rev_app_panic(const char *msg, int line, int col) {{ rev_panic(msg, line, col); }}\n\
@@ -206,6 +206,9 @@ fn find(cc: &str) -> Option<PathBuf> {
     if Path::new(&name).components().count() > 1 { return Path::new(&name).is_file().then(|| name.into()); }
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&name)).find(|p| p.is_file())
 }
+
+/// The part of a program that holds data nobody may change.
+pub const READ_ONLY: &str = if cfg!(windows) { ".rdata,\"dr\"" } else { ".rodata,\"a\"" };
 
 /// Reads one command as `gcc -###` prints it.
 fn arguments(line: &str) -> Vec<String> {
@@ -254,7 +257,7 @@ impl Tools {
         let compile = |level: &str| ask(&[&COMMON[..], &[level, "-S", "IN.c", "-o", "OUT.s"]].concat(), "cc1");
         let made = (|| {
             let extra: Vec<&str> = link.iter().map(String::as_str).collect();
-            let mut linking = ask(&[&["IN.o", "-o", "OUT.exe", "-s", "-static", "-Wl,--gc-sections"], &extra[..]].concat(), "collect2")?;
+            let mut linking = ask(&[&["IN.o", "-o", "OUT.exe", "-s", "-Wl,--gc-sections", if cfg!(windows) { "-static" } else { "-pthread" }], &extra[..]].concat(), "collect2")?;
             let ld = Command::new(&gcc).arg("-print-prog-name=ld").output().ok()?;
             linking[0] = String::from_utf8(ld.stdout).ok()?.trim().to_string();
             // Only needed for link-time optimisation.

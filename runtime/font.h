@@ -7,7 +7,7 @@
 typedef struct { const uint8_t *d; size_t n; } rvf_blob;
 typedef struct {
     rvf_blob b;
-    uint32_t cmap, loca, glyf, hmtx, gsub, gpos, gdef, kern, cff, colr, cpal, fvar, gvar, avar, hvar;
+    uint32_t cmap, loca, glyf, hmtx, gsub, gpos, gdef, kern, cff, colr, cpal, fvar, gvar, avar, hvar, cblc, cbdt;
     int cmap_kind, upem, long_loca, glyphs, metrics;
     float asc, desc, gap;           /* in font units */
     float x_high, cap_high;         /* heights to line up with whole pixels; 0 to leave alone */
@@ -535,6 +535,10 @@ static bool rvf_open(rvf_font *f, const uint8_t *data, size_t size, int index, f
     f->cff = rvf_table(f, base, "CFF "); f->colr = rvf_table(f, base, "COLR"); f->cpal = rvf_table(f, base, "CPAL");
     f->fvar = rvf_table(f, base, "fvar"); f->gvar = rvf_table(f, base, "gvar"); f->avar = rvf_table(f, base, "avar"); f->hvar = rvf_table(f, base, "HVAR");
     if (f->cff) rvf_cff_open(f);
+#ifndef _WIN32
+    f->cblc = rvf_table(f, base, "CBLC"); f->cbdt = rvf_table(f, base, "CBDT");
+    if (!f->cblc || !f->cbdt)
+#endif
     if (!f->glyf && !f->chars) return false;
     float asc = (float)rvf_s2(f, hhea + 4), desc = (float)-rvf_s2(f, hhea + 6), gap = (float)rvf_s2(f, hhea + 8);
     if (os2 && (rvf_2(f, os2 + 62) & 128)) { asc = (float)rvf_s2(f, os2 + 68); desc = (float)-rvf_s2(f, os2 + 70); gap = (float)rvf_s2(f, os2 + 72); }
@@ -574,7 +578,13 @@ static int rvf_layers(const rvf_font *f, int g, uint32_t *first) {
 }
 
 /* ---- finding fonts ---- */
-static struct { rvf_font *list[64]; int len; struct { wchar_t path[260]; const uint8_t *d; size_t n; } file[48]; int files; } rvf;
+#ifdef _WIN32
+typedef wchar_t rvf_path;
+#else
+typedef char rvf_path;
+#endif
+static struct { rvf_font *list[64]; int len; struct { rvf_path path[260]; const uint8_t *d; size_t n; } file[48]; int files; } rvf;
+#ifdef _WIN32
 static int rvf_words(const wchar_t *s, int *weight, bool *italic) {
     static const struct { const wchar_t *w; int v; } known[] = {
         {L"thin", 100}, {L"extralight", 200}, {L"ultralight", 200}, {L"semilight", 350}, {L"light", 300}, {L"regular", 400}, {L"normal", 400}, {L"book", 400}, {L"medium", 500},
@@ -648,6 +658,17 @@ static const uint8_t *rvf_map(const wchar_t *path, size_t *size) {
     rvf.file[rvf.files].d = d; rvf.file[rvf.files++].n = *size = (size_t)n.QuadPart;
     return d;
 }
+#else
+static const uint8_t *rvf_map(const char *path, size_t *size) {
+    for (int i = 0; i < rvf.files; i++) if (!strcmp(rvf.file[i].path, path)) { *size = rvf.file[i].n; return rvf.file[i].d; }
+    if (rvf.files == 48 || strlen(path) > 259) return NULL;
+    const uint8_t *d = rvo_map(path, size);
+    if (!d) return NULL;
+    strcpy(rvf.file[rvf.files].path, path);
+    rvf.file[rvf.files].d = d; rvf.file[rvf.files++].n = *size;
+    return d;
+}
+#endif
 static int rvf_keep(const uint8_t *d, size_t n, int index, int weight, int got, float size, bool italic, bool leans) {
     rvf_font f;
     /* An app that uses very many sizes of a variable font shares the last few. */
@@ -690,6 +711,17 @@ static int rvf_find(const wchar_t *family, int weight, bool italic, float size) 
         if (score < best) { best = score; pick = p; got = w; leans = it; }
     }
     if (pick) return rvf_keep(pick->data, (size_t)(pick->end - pick->data), 0, weight, got, size, italic, leans);
+#ifndef _WIN32
+    char path[1024];
+    int index = 0;
+    size_t bytes;
+    const char *like = rvc_like(want);
+    bool ok = rvc_ask(want, 0, NULL, weight, italic, true, path, &index, &got, &leans) || (like && rvc_ask(like, 0, NULL, weight, italic, false, path, &index, &got, &leans));
+#else
+    /* The names every system has for its usual fonts. */
+    if (!strcmp(want, "sans-serif")) family = L"Segoe UI";
+    if (!strcmp(want, "monospace")) family = L"Consolas";
+    if (!strcmp(want, "serif")) family = L"Georgia";
     wchar_t path[260];
     int index = 0;
     size_t bytes;
@@ -701,11 +733,17 @@ static int rvf_find(const wchar_t *family, int weight, bool italic, float size) 
         wchar_t *sp = wcsrchr(cut, ' ');
         if (sp && wcsstr(cut, L"Variable")) { *sp = 0; ok = rvf_search(cut, weight, italic, path, &index, &got, &leans); }
     }
+#endif
     const uint8_t *d = ok ? rvf_map(path, &bytes) : NULL;
     return d ? rvf_keep(d, bytes, index, weight, got, size, italic, leans) : -1;
 }
 static void rvf_end(void) {
     for (int i = 0; i < rvf.len; i++) free(rvf.list[i]);
-    for (int i = 0; i < rvf.files; i++) UnmapViewOfFile(rvf.file[i].d);
+    for (int i = 0; i < rvf.files; i++) 
+#ifdef _WIN32
+        UnmapViewOfFile(rvf.file[i].d);
+#else
+        munmap((void *)rvf.file[i].d, rvf.file[i].n);
+#endif
     memset(&rvf, 0, sizeof rvf);
 }

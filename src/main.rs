@@ -230,7 +230,7 @@ fn real_main() -> i32 {
         steps += "wait 1000\n";
     }
     let proof = prove::prove(&prog);
-    if cfg!(windows) && target == "host" && matches!(command.as_str(), "run" | "test" | "inspect") && !(debug || checked || native) {
+    if cfg!(any(windows, target_os = "linux")) && target == "host" && matches!(command.as_str(), "run" | "test" | "inspect") && !(debug || checked || native) {
         let app = quick(&prog, &src, &proof, &mut bundles, &libs, inspect, live).map(|a| a.0);
         if std::env::var("REV_PARTS").is_ok_and(|v| v == "only") { return app.is_none() as i32; }
         if let Some(app) = app {
@@ -238,6 +238,7 @@ fn real_main() -> i32 {
         }
     }
     let mut c = codegen::generate(&prog, &src, &proof, target, live);
+    if !cfg!(windows) && command != "emit-c" && c.contains("#define REV_SOUND\n") { return fail("playing sound works on Windows only for now"); }
     let mut files = String::new();
     let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
     if c.contains("#define REV_VIEW\n") {
@@ -471,7 +472,7 @@ fn bundle_c(list: &[(String, PathBuf)]) -> String {
     for (i, (name, path)) in list.iter().enumerate() {
         let path = path.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
         data += &format!(
-            "__asm__(\".section .rdata,\\\"dr\\\"\\n.balign 16\\n.globl rvb{i}\\nrvb{i}:\\n.incbin \\\"{path}\\\"\\n.globl rve{i}\\nrve{i}:\\n.byte 0\\n.text\\n\");\nextern const unsigned char rvb{i}[], rve{i}[];\n");
+            "__asm__(\".section {}\\n.balign 16\\n.globl rvb{i}\\nrvb{i}:\\n.incbin \\\"{path}\\\"\\n.globl rve{i}\\nrve{i}:\\n.byte 0\\n.text\\n\");\nextern const unsigned char rvb{i}[], rve{i}[];\n", parts::READ_ONLY.replace('"', "\\\""));
         table += &format!("{{{}, rvb{i}, rve{i}}}, ", codegen::c_string(name));
     }
     format!("{data}static const rvw_file rvw_files[] = {{{table}{{0}}}};\n")
@@ -529,6 +530,7 @@ fn unpack_fonts(bundles: &mut [(String, PathBuf)], temp: &Path) -> Result<(), St
 
 /// The Windows libraries that a program's features need.
 fn system_libs(code: &str) -> Vec<&'static str> {
+    if !cfg!(windows) { return vec!["-lm", "-lpthread", "-ldl"]; }
     let table: [(&str, &[&str]); 8] = [
         ("NET", &["-lws2_32"]), ("DRAW", &["-lgdiplus"]), ("SURFACE", &["-lmsimg32"]), ("VIEW", &["-luser32", "-lgdi32", "-ladvapi32"]),
         ("IMAGES", &["-lwindowscodecs", "-lole32", "-lcomdlg32", "-luuid"]), ("UI", &["-luser32", "-lgdi32", "-lwinmm"]),
@@ -539,7 +541,11 @@ fn system_libs(code: &str) -> Vec<&'static str> {
 
 /// Where compiled parts are kept between builds.
 fn cache_dir() -> Option<PathBuf> {
-    std::env::var_os("REV_CACHE").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rev/cache")))
+    std::env::var_os("REV_CACHE").map(PathBuf::from).or_else(|| {
+        if cfg!(windows) { return Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rev/cache")); }
+        let home = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+        Some(home.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?.join("rev"))
+    })
 }
 
 /// The compiled drawing engine, from an earlier build if there is one.
@@ -643,10 +649,10 @@ fn compile_c(code: &str, files: &str, temp: &Path, exe: &Path, debug: bool, chec
                 cmd.arg("-I").arg(sdk.join("include")).arg(sdk.join("x64/WebView2Loader.dll"))
                     .args(["-lole32", "-lshell32", "-luuid"]);
             }
-            cmd.args(system_libs(code));
         } else {
-            cmd.args(["-fstack-clash-protection", "-lm", "-lpthread"]);
+            cmd.arg("-fstack-clash-protection");
         }
+        cmd.args(system_libs(code));
         for lib in libs {
             cmd.arg(format!("-l{lib}"));
         }

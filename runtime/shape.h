@@ -737,7 +737,7 @@ static void rvs_shape(const rvf_font *f, rvs_list *l, const char *tag, bool rtl,
     bool indic = script >= SC_DEVA && script <= SC_SINH;
     bool joined = script == SC_ARAB || !strcmp(tag, "mong") || !strcmp(tag, "nko ") || !strcmp(tag, "adlm");
     rvs_job j = {f, l, f->gsub, false, rtl};
-    if (f->colr) rvs_drop(l, 0xfe0e, 0xfe0f);
+    if (f->colr || f->cblc) rvs_drop(l, 0xfe0e, 0xfe0f);
     for (int i = 0; i < l->len; i++) {
         rvs_g *g = &l->g[i];
         uint32_t c = g->c;
@@ -760,7 +760,7 @@ static void rvs_shape(const rvf_font *f, rvs_list *l, const char *tag, bool rtl,
         if (indic) rvs_indic(&j, tag);
         else if (script == SC_KHMR || script == SC_MYMR) rvs_mekong(&j, tag, script == SC_MYMR);
         else {
-            if (!f->colr) rvs_drop(l, 0x200c, 0x200d);
+            if (!f->colr && !f->cblc) rvs_drop(l, 0x200c, 0x200d);
             if (script == SC_OTHER && l->g[0].c >= 0x1700) {
                 static const rvs_want stack[] = {{"akhn", 1}, {"pref", 1}, {"abvf", 1}, {"blwf", 1}, {"half", 1}, {"pstf", 1}, {"vatu", 1}, {"cjct", 1}};
                 rvs_front(l);
@@ -862,7 +862,14 @@ static bool rvs_bidi(rvs_g *g, int n) {
 
 /* ---- a laid out string ---- */
 enum { G_START = 1, G_BREAK = 2, G_SPACE = 4, G_LINE = 8 };
-typedef struct { uint16_t g; uint8_t font, level, flags; float adv, x, y; } rvt_glyph;
+typedef struct {
+    uint16_t g;
+    uint8_t font, level, flags;
+    float adv, x, y;
+#ifndef _WIN32
+    int cl; /* the character it came from, for typing.h */
+#endif
+} rvt_glyph;
 typedef struct { int a, b; float w; } rvt_line;
 typedef struct rvt_text {
     rvt_glyph *g;
@@ -872,6 +879,56 @@ typedef struct rvt_text {
     bool rtl, wraps, under;
 } rvt_text;
 
+static bool rvs_wide_char(uint32_t c) { return (c >= 0x2e80 && c < 0xa4d0 && c != 0x3000) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffe0) || (c >= 0x1f000 && c < 0x1fb00) || (c >= 0x20000 && c < 0x40000); }
+#ifndef _WIN32
+static int rvt_locale(void) {
+    static int kind = -1;
+    if (kind < 0) {
+        const char *s = getenv("LC_ALL");
+        if (!s || !*s) s = getenv("LC_CTYPE");
+        if (!s || !*s) s = getenv("LANG");
+        if (!s) s = "";
+        kind = !strncmp(s, "ja", 2) ? 1 : !strncmp(s, "ko", 2) ? 2 : !strncmp(s, "zh_TW", 5) || !strncmp(s, "zh_HK", 5) || !strncmp(s, "zh_MO", 5) ? 3 : 0;
+    }
+    return kind;
+}
+/* fontconfig picks a font that has the character. `list` only tells emoji from text. */
+static int rvt_try(const wchar_t *list, uint32_t c, int weight, bool italic, float size, int han) {
+    static const char *const langs[] = {"zh-cn", "ja", "ko", "zh-tw"};
+    static struct { char path[256]; int block, index, got, weight; bool leans, italic, ok; uint8_t han, face; } seen[48];
+    static int len, at;
+    bool face = !wcscmp(list, L"Segoe UI Emoji");
+    if (!rvs_wide_char(c)) han = 0;
+    for (int turn = 0; turn < 2; turn++) {
+        for (int i = 0; i < len; i++) {
+            if (seen[i].weight != weight || seen[i].italic != italic || seen[i].han != han || seen[i].face != face) continue;
+            /* A font that has one character of a block tends to have the others. */
+            if (!seen[i].ok) { if (seen[i].block == (int)c) return -1; continue; }
+            if (!turn && seen[i].block >> 8 != (int)c >> 8) continue;
+            size_t n;
+            const uint8_t *d = rvf_map(seen[i].path, &n);
+            int f = d ? rvf_keep(d, n, seen[i].index, weight, seen[i].got, size, italic, seen[i].leans) : -1;
+            if (f >= 0 && rvf_glyph(rvf.list[f], c)) return f;
+        }
+        if (turn) break;
+        char path[1024];
+        int i = len < 48 ? len++ : at++ % 48;
+        memset(&seen[i], 0, sizeof *seen);
+        seen[i].block = (int)c; seen[i].weight = weight; seen[i].italic = italic; seen[i].han = (uint8_t)han; seen[i].face = face;
+        seen[i].ok = rvc_ask(face ? "emoji" : "sans-serif", c, face ? "und-zsye" : rvs_wide_char(c) ? langs[han] : NULL, weight, italic, false, path, &seen[i].index, &seen[i].got, &seen[i].leans) && strlen(path) < sizeof seen->path;
+        if (seen[i].ok) {
+            strcpy(seen[i].path, path);
+            size_t n;
+            const uint8_t *d = rvf_map(path, &n);
+            int f = d ? rvf_keep(d, n, seen[i].index, weight, seen[i].got, size, italic, seen[i].leans) : -1;
+            if (f >= 0 && rvf_glyph(rvf.list[f], c)) return f;
+            seen[i].ok = false;
+        }
+        return -1;
+    }
+    return -1;
+}
+#else
 static int rvt_locale(void) {
     static int kind = -1;
     if (kind < 0) {
@@ -897,6 +954,7 @@ static int rvt_try(const wchar_t *list, uint32_t c, int weight, bool italic, flo
     }
     return -1;
 }
+#endif
 static int rvt_base_font(const wchar_t *family, int weight, bool italic, float size) {
     int f = rvf_find(family, weight, italic, size);
     if (f < 0) f = rvf_find(L"Segoe UI", weight, italic, size);
@@ -904,7 +962,6 @@ static int rvt_base_font(const wchar_t *family, int weight, bool italic, float s
     if (f < 0) rev_panic("cannot find a font", 0, 0);
     return f;
 }
-static bool rvs_wide_char(uint32_t c) { return (c >= 0x2e80 && c < 0xa4d0 && c != 0x3000) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffe0) || (c >= 0x1f000 && c < 0x1fb00) || (c >= 0x20000 && c < 0x40000); }
 static bool rvs_may_break(uint32_t a, uint32_t b) {
     static const wchar_t never_first[] = L"!),.:;?]}\u3001\u3002\uff0c\uff0e\uff1a\uff1b\uff1f\uff01\uff09\u300d\u300f\u3011\u3015\u3009\u300b\u2026\u30fc\u3005\u3041\u3043\u3045\u3047\u3049\u3063\u3083\u3085\u3087\u30a1\u30a3\u30a5\u30a7\u30a9\u30c3\u30e3\u30e5\u30e7\u30fb\uff5d\uff3d%\u2019\u201d";
     static const wchar_t never_last[] = L"([{\uff08\u300c\u300e\u3010\u3014\u3008\u300a\uff5b\uff3b\u2018\u201c$";
@@ -943,8 +1000,14 @@ static rvt_text *rvt_make(const wchar_t *s, const wchar_t *family, float size, i
         bidi |= rvs_needs_bidi(c);
         if (c >= 0x300 && c < 0x370 && all.len) {
             /* One glyph drawn as a whole beats a letter with an accent put on it. */
-            wchar_t two[2] = {(wchar_t)all.g[all.len - 1].c, (wchar_t)c}, one[4];
-            if (all.g[all.len - 1].c < 0x2000 && FoldStringW(MAP_PRECOMPOSED, two, 2, one, 4) == 1 && rvf_glyph(rvf.list[t->font], one[0])) { all.g[all.len - 1].c = one[0]; continue; }
+            wchar_t one[4] = {0};
+#ifdef _WIN32
+            wchar_t two[2] = {(wchar_t)all.g[all.len - 1].c, (wchar_t)c};
+            if (all.g[all.len - 1].c >= 0x2000 || FoldStringW(MAP_PRECOMPOSED, two, 2, one, 4) != 1) *one = 0;
+#else
+            *one = (wchar_t)rvo_compose(all.g[all.len - 1].c, c);
+#endif
+            if (*one && rvf_glyph(rvf.list[t->font], one[0])) { all.g[all.len - 1].c = one[0]; continue; }
         }
         int n = rvs_split(c, part);
         rvs_room(&all, all.len + n);
@@ -976,10 +1039,10 @@ static rvt_text *rvt_make(const wchar_t *s, const wchar_t *family, float size, i
         int f = -1;
         if (next == 0xfe0f) face = true;
         if (next == 0xfe0e) face = false;
-        bool joined = i && (all.g[i - 1].c == 0x200d || (c >= 0x1f3fb && c <= 0x1f3ff)) && rvf.list[last]->colr;
+        bool joined = i && (all.g[i - 1].c == 0x200d || (c >= 0x1f3fb && c <= 0x1f3ff)) && (rvf.list[last]->colr || rvf.list[last]->cblc);
         if (hidden) f = i ? last : t->font;
         else if (face || joined) f = rvt_try(L"Segoe UI Emoji", c, 400, false, size, han);
-        if (f < 0 && (c == ' ' || rvs_is_mark(c)) && i && rvf_glyph(rvf.list[last], c)) f = last;
+        if (f < 0 && ((c == ' ' && !rvf.list[last]->cblc) || rvs_is_mark(c)) && i && rvf_glyph(rvf.list[last], c)) f = last;
         if (f < 0 && rvf_glyph(rvf.list[t->font], c)) f = t->font;
         if (f < 0 && k >= 0) f = rvt_try(rvs_scripts[k].fonts, c, weight, italic, size, han);
         if (f < 0 && rvf_glyph(rvf.list[last], c)) f = last;
@@ -1010,6 +1073,9 @@ static rvt_text *rvt_make(const wchar_t *s, const wchar_t *family, float size, i
             rvs_g *g = &run.g[i];
             rvt_glyph o = {g->g, all.g[a].font, all.g[a].level, 0, g->adv * k, g->x * k, g->y * k};
             int from = g->cl;
+#ifndef _WIN32
+            o.cl = from;
+#endif
             uint32_t now = s[from], before = from ? s[from - 1] : 0;
             if (now >= 0xd800 && now < 0xdc00) now = 0x10000 + ((now - 0xd800) << 10) + (s[from + 1] - 0xdc00u);
             if (before >= 0xdc00 && before < 0xe000 && from > 1) before = 0x10000 + ((s[from - 2] - 0xd800u) << 10) + before - 0xdc00;
@@ -1137,8 +1203,15 @@ static void rvt_ink(int font, int g, float size, rvp_mat m, float x, float y, ui
     rvf_outline(rvf.list[font], g, (rvp_mat){size * m._11, size * m._12, size * m._21, size * m._22, wx, wy}, false);
     rvp_paths(0, &k);
 }
+#ifndef _WIN32
+static void rvt_picture(const rvf_font *f, int g, float size, rvp_mat m, float x, float y, uint32_t color);
+static void rvj_end(void);
+#endif
 static void rvt_put(int font, int g, float size, rvp_mat m, float x, float y, uint32_t color) {
     const rvf_font *f = rvf.list[font];
+#ifndef _WIN32
+    if (f->cblc) { rvt_picture(f, g, size, m, x, y, color); return; }
+#endif
     uint32_t first;
     int n = f->colr ? rvf_layers(f, g, &first) : 0;
     if (!n) { rvt_ink(font, g, size, m, x, y, color); return; }
@@ -1153,6 +1226,25 @@ static void rvt_put(int font, int g, float size, rvp_mat m, float x, float y, ui
         rvt_ink(font, (int)rvf_2(f, first), size, m, x, y, c);
     }
 }
+/* Which glyphs of a line come first on screen, from left to right. */
+static int *rvt_order(const rvt_text *t, int a, int end) {
+    static int *order;
+    static int cap;
+    int count = end - a, low = 255, high = 0, tail = end;
+    if (count > cap) order = (int *)rvw_mem(order, (size_t)(cap = count + 32) * sizeof *order);
+    while (tail > a && (t->g[tail - 1].flags & G_SPACE)) tail--;
+#define LV(i) ((i) >= tail ? t->rtl : t->g[i].level)
+    for (int i = 0; i < count; i++) { order[i] = a + i; int v = LV(a + i); low = v < low ? v : low; high = v > high ? v : high; }
+    for (int v = high; v > 0 && v >= (low | 1); v--)
+        for (int i = 0; i < count; i++) if (LV(order[i]) >= v) {
+            int e = i;
+            while (e < count && LV(order[e]) >= v) e++;
+            for (int p = i, q = e - 1; p < q; p++, q--) { int o = order[p]; order[p] = order[q]; order[q] = o; }
+            i = e;
+        }
+#undef LV
+    return order;
+}
 /* Draws the first `most` lines from (x, y) in a box `room` wide, with dots
  * where text had to be cut. Alignment is 1 start, 2 centre, 3 end. */
 static void rvt_draw(rvt_text *t, float x, float y, float room, int align, int most, rvp_mat m, uint32_t color) {
@@ -1163,8 +1255,6 @@ static void rvt_draw(rvt_text *t, float x, float y, float room, int align, int m
     }
     if (!align) align = t->rtl ? 3 : 1;
     int lines = most > 0 && most < t->lines ? most : t->lines;
-    static int *order;
-    static int order_cap;
     for (int n = 0; n < lines; n++) {
         rvt_line l = t->line[n];
         float base = y + n * t->high + t->asc, w = l.w, cut_w = 0;
@@ -1184,20 +1274,8 @@ static void rvt_draw(rvt_text *t, float x, float y, float room, int align, int m
         }
         float left = x + (align == 2 ? (room - w) / 2 : align == 3 ? room - w : 0), at = left;
         if (left < x && !cut) left = at = x;
-        int count = end - l.a, low = 255, high = 0;
-        if (count > order_cap) order = (int *)rvw_mem(order, (size_t)(order_cap = count + 32) * sizeof *order);
-        int tail = end;
+        int count = end - l.a, tail = end, *order = rvt_order(t, l.a, end);
         while (tail > l.a && (t->g[tail - 1].flags & G_SPACE)) tail--;
-#define LV(i) ((i) >= tail ? t->rtl : t->g[i].level)
-        for (int i = 0; i < count; i++) { order[i] = l.a + i; int v = LV(l.a + i); low = v < low ? v : low; high = v > high ? v : high; }
-        for (int v = high; v > 0 && v >= (low | 1); v--)
-            for (int i = 0; i < count; i++) if (LV(order[i]) >= v) {
-                int e = i;
-                while (e < count && LV(order[e]) >= v) e++;
-                for (int p = i, q = e - 1; p < q; p++, q--) { int o = order[p]; order[p] = order[q]; order[q] = o; }
-                i = e;
-            }
-#undef LV
         /* Trailing spaces of a right-to-left line end up first. They take no room. */
         if (cut && t->rtl) { rvt_put(t->font, t->dots, t->size, m, at, base, color); at += t->dots_wide; }
         for (int i = 0; i < count; i++) {
@@ -1217,4 +1295,9 @@ static void rvt_draw(rvt_text *t, float x, float y, float room, int align, int m
         }
     }
 }
-static void rvt_end(void) { free(rvt.slot); free(rvt.bits); memset(&rvt, 0, sizeof rvt); rvf_end(); }
+static void rvt_end(void) {
+#ifndef _WIN32
+    rvj_end();
+#endif
+    free(rvt.slot); free(rvt.bits); memset(&rvt, 0, sizeof rvt); rvf_end();
+}

@@ -1,6 +1,6 @@
 //! After every kind of edit, `rev run` must act like a build from nothing, and
 //! must not compile more than the edit calls for.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::path::PathBuf;
 use std::process::Command;

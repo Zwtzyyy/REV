@@ -5,12 +5,14 @@
  * file keeps one node per element between runs, which is what lets it animate
  * from the old look to the new one while the program itself is asleep.
  * All drawing is REV's own (paint.h, font.h, shape.h, decode.h): Windows only
- * supplies the window, the font files and the typing box. */
-#ifndef _WIN32
-#error "`app` needs Windows for now"
-#endif
+ * supplies the window, the font files and the typing box. Elsewhere those come
+ * from unix.h, x11.h and typing.h. */
+#ifdef _WIN32
 #include <wincodec.h>
 #include <windowsx.h>
+#else
+/* REV_UNIX */
+#endif
 
 enum { IS_APP, IS_COLUMN, IS_ROW, IS_STACK, IS_GRID, IS_SCROLL, IS_TEXT, IS_BUTTON, IS_FIELD, IS_CANVAS, IS_GAP, IS_IMAGE, IS_ICON, IS_SLIDER };
 enum { EV_NONE, EV_CLICK, EV_CHANGE, EV_SUBMIT, EV_KEY, EV_TICK, EV_DRAG, EV_DROP, EV_RIGHT, EV_DOUBLE };
@@ -77,6 +79,7 @@ typedef struct { int kind; uint64_t id; char key[32]; float x, y, dx, dy; } rvw_
 typedef struct { uint64_t id; double due, every; uint32_t run; } rvw_ticker;
 
 static struct {
+#ifdef _WIN32
     HWND win, edit;
     WNDPROC edit_proc;
     HFONT edit_font;
@@ -84,6 +87,13 @@ static struct {
     HDC dc;
     HBITMAP bitmap;
     HGDIOBJ blank;
+    HANDLE timer;
+    HRESULT(WINAPI *flush)(void);
+#else
+    unsigned long win;
+    bool edit; /* typing in `focus` */
+    int win_w, win_h;
+#endif
     uint32_t *bits;
     int pw, ph;
     float dpi;
@@ -103,16 +113,20 @@ static struct {
     uint64_t last_click;
     double last_time;
     double begin, next_frame;
-    HANDLE timer;
     bool frameless, maxed, away, sizing;
     rvw_node **floats;
     int float_len, float_cap, strip; /* rows the drawing buffer has */
-    HRESULT(WINAPI *flush)(void);
 } V;
 
 #ifdef REV_INSPECT
 static double rvw_fake;
 static double rvw_now(void) { return rvw_fake; }
+#elif !defined _WIN32
+static double rvw_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
 #else
 static double rvw_now(void) {
     static LARGE_INTEGER f;
@@ -128,6 +142,23 @@ static void *rvw_mem(void *old, size_t n) {
     if (!p) rev_panic_memory();
     return p;
 }
+#ifndef _WIN32
+static wchar_t *rvw_wide(rev_str s) {
+    int n = (int)rev_str_len(s), w = rvo_wide(rev_str_ptr(&s), n, NULL);
+    wchar_t *out = rvw_mem(NULL, (size_t)(w + 1) * sizeof(wchar_t));
+    out[rvo_wide(rev_str_ptr(&s), n, out)] = 0;
+    return out;
+}
+static rev_str rvw_utf8(const wchar_t *w) {
+    int len = (int)wcslen(w), n = rvo_utf8(w, len, NULL);
+    if (!n) return (rev_str){0};
+    char *u = rvw_mem(NULL, (size_t)n);
+    rvo_utf8(w, len, u);
+    rev_str s = rev_copy(u, n);
+    free(u);
+    return s;
+}
+#else
 static wchar_t *rvw_wide(rev_str s) {
     int n = (int)rev_str_len(s);
     int w = n ? MultiByteToWideChar(CP_UTF8, 0, rev_str_ptr(&s), n, NULL, 0) : 0;
@@ -146,6 +177,7 @@ static rev_str rvw_utf8(const wchar_t *w) {
     free(u);
     return s;
 }
+#endif
 static void rvw_rgb(float *out, uint32_t c) {
     out[0] = ((c >> 16) & 255) / 255.f;
     out[1] = ((c >> 8) & 255) / 255.f;
@@ -185,11 +217,18 @@ static rvw_node *rvw_find(uint64_t id) {
     return n;
 }
 static void rvw_picture_free(rvw_node *n);
+static void rvw_edit_hide(void) {
+#ifdef _WIN32
+    if (V.edit) ShowWindow(V.edit, SW_HIDE);
+#else
+    V.edit = false;
+#endif
+}
 static void rvw_free(rvw_node *n) {
     rvw_join(&V.gone, n->drawn);
     if (V.bar == n) V.bar = NULL;
     if (V.active == n) V.active = NULL;
-    if (V.focus == n) { V.focus = NULL; if (V.edit) ShowWindow(V.edit, SW_HIDE); }
+    if (V.focus == n) { V.focus = NULL; rvw_edit_hide(); }
     rvt_free(n->type);
     rvw_picture_free(n);
     int left = 0;
@@ -210,7 +249,7 @@ static void rvw_mark(rvw_node *n, int gone) {
         n->gone = gone;
         n->hot = false;
         if (V.active == n) V.active = NULL;
-        if (V.focus == n) { V.focus = NULL; if (V.edit) ShowWindow(V.edit, SW_HIDE); }
+        if (V.focus == n) { V.focus = NULL; rvw_edit_hide(); }
     }
     for (rvw_node *k = n->kid; k; k = k->next) rvw_mark(k, gone);
     for (rvw_node *k = n->ghosts; k; k = k->next) rvw_mark(k, gone);
@@ -711,6 +750,18 @@ static float *rvw_color(rvw_node *n) {
     }
 }
 /* REV_PICTURE */
+/* Draws only inside this part of an element, until `rvp.clip` is put back. */
+static void rvw_clip(rvw_node *n, float x, float y, float w, float h) {
+    rvp_rect was = rvp.clip;
+    rvp_mat *m = &n->world;
+    float ex = (fabsf(m->_11) * w + fabsf(m->_21) * h) / 2, ey = (fabsf(m->_12) * w + fabsf(m->_22) * h) / 2;
+    x += w / 2; y += h / 2;
+    float cx = x * m->_11 + y * m->_21 + m->_31, cy = x * m->_12 + y * m->_22 + m->_32;
+    rvp.clip = (rvp_rect){max(was.l, (int)roundf(cx - ex)), max(was.t, (int)roundf(cy - ey)), min(was.r, (int)roundf(cx + ex)), min(was.b, (int)roundf(cy + ey))};
+}
+#ifndef _WIN32
+static void rvk_draw(rvw_node *n, float alpha);
+#endif
 static void rvw_draw(rvw_node *n, float alpha, rvw_area want) {
     if (!rvw_meets(n->area, want)) return;
     float *s = n->show, w = s[L_BW], h = s[L_BH];
@@ -752,17 +803,19 @@ static void rvw_draw(rvw_node *n, float alpha, rvw_area want) {
         int lines = rvw_lines(n);
         float top = n->kind == IS_TEXT || rvw_tall(n) ? py : (h - n->type->high * lines) / 2;
         bool hint = n->kind == IS_FIELD && !(n->value && *n->value);
+#ifdef _WIN32
         bool typing = n->kind == IS_FIELD && V.focus == n && V.edit && IsWindowVisible(V.edit);
+#else
+        bool typing = n->kind == IS_FIELD && V.focus == n && V.edit;
+#ifndef REV_INSPECT
+        if (typing) rvk_draw(n, alpha);
+#endif
+#endif
         if (!typing) rvt_draw(n->type, px, top, room, n->kind == IS_BUTTON ? (n->num[P_JUSTIFY] == 1 || n->num[P_JUSTIFY] == 3 ? (int)n->num[P_JUSTIFY] : 2) : (int)n->num[P_ALIGN], lines, n->world, rvp_color(rvw_color(n), alpha * (hint ? .45f : 1)));
     }
     bool clips = n->kind == IS_SCROLL || n->kind == IS_CANVAS;
     rvp_rect was = rvp.clip;
-    if (clips) {
-        rvp_mat *m = &n->world;
-        float ex = (fabsf(m->_11) * w + fabsf(m->_21) * h) / 2, ey = (fabsf(m->_12) * w + fabsf(m->_22) * h) / 2;
-        float cx = (w * m->_11 + h * m->_21) / 2 + m->_31, cy = (w * m->_12 + h * m->_22) / 2 + m->_32;
-        rvp.clip = (rvp_rect){max(was.l, (int)roundf(cx - ex)), max(was.t, (int)roundf(cy - ey)), min(was.r, (int)roundf(cx + ex)), min(was.b, (int)roundf(cy + ey))};
-    }
+    if (clips) rvw_clip(n, 0, 0, w, h);
     for (int i = 0; i < n->shape_len; i++) {
         rvw_shape *q = &n->shapes[i];
         float *p = q->p, ink[4];
@@ -793,6 +846,29 @@ static void rvw_draw(rvw_node *n, float alpha, rvw_area want) {
 /* There is no copy of the window. It is drawn a strip at a time into a small
  * buffer, and each strip goes to the screen as soon as it is done. */
 enum { STRIP = 96 };
+#ifndef _WIN32
+static void x_image_ready(void);
+static void x_put(int x, int y, int from, int w, int h);
+static void rvw_surface(void) {
+#ifdef REV_INSPECT
+    int rows = V.win_h;
+#else
+    int rows = STRIP;
+#endif
+    if (V.win_w < 1 || V.win_h < 1 || (V.bits && V.win_w == V.pw && V.win_h == V.ph)) return;
+    V.whole = true;
+    V.ph = V.win_h;
+    if (V.bits && V.win_w == V.pw && rows == V.strip) return;
+    V.bits = rvw_mem(V.bits, (size_t)V.win_w * (size_t)rows * 4);
+    V.pw = V.win_w; V.strip = rows;
+#ifndef REV_INSPECT
+    x_image_ready();
+#endif
+    rvp_lines_ready(V.pw);
+}
+typedef bool rvw_screen;
+#else
+typedef HDC rvw_screen;
 static void rvw_surface(void) {
     RECT r;
     GetClientRect(V.win, &r);
@@ -815,10 +891,10 @@ static void rvw_surface(void) {
     V.bitmap = b; V.bits = bits; V.pw = r.right; V.strip = rows;
     rvp_lines_ready(V.pw);
 }
+#endif
 static void rvw_edit_move(void);
-static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
-/* Draws part of the window, then copies it to `dc` if there is one. */
-static void rvw_render(rvw_area want, HDC dc) {
+/* Draws part of the window, then copies it to the screen if `dc` is one. */
+static void rvw_render(rvw_area want, rvw_screen dc) {
     float *f = V.root->show + L_FILL;
     uint32_t back = V.frameless ? 0 : rvp_color(f, 1) | 0xff000000;
     rvp.stride = rvp.w = V.pw; rvp.h = V.ph;
@@ -838,16 +914,22 @@ static void rvw_render(rvw_area want, HDC dc) {
             for (rvw_node *u = V.floats[i]->up; u; u = u->up) alpha *= fminf(fmaxf(u->show[L_OPACITY], 0), 1);
             rvw_draw(V.floats[i], alpha, part);
         }
+#ifndef _WIN32
+#ifndef REV_INSPECT
+        if (dc) x_put(rvp.clip.l, rvp.clip.t, rvp.clip.t - rvp.top, rvp.clip.r - rvp.clip.l, rvp.clip.b - rvp.clip.t);
+#endif
+#else
         if (dc) {
             BitBlt(dc, rvp.clip.l, rvp.clip.t, rvp.clip.r - rvp.clip.l, rvp.clip.b - rvp.clip.t, V.dc, rvp.clip.l, rvp.clip.t - rvp.top, SRCCOPY);
             GdiFlush();
         }
+#endif
     }
 }
 /* The colour now at one pixel. */
 static uint32_t rvw_peek(int x, int y) {
     if (!V.root || x < 0 || y < 0 || x >= V.pw || y >= V.ph) return 0;
-    rvw_render((rvw_area){x, y, x + 1, y + 1}, NULL);
+    rvw_render((rvw_area){x, y, x + 1, y + 1}, 0);
     return V.bits[(size_t)(y - rvp.top) * V.pw + x];
 }
 static void rvw_paint(void) {
@@ -879,13 +961,13 @@ static void rvw_paint(void) {
             if (n->kind == IS_IMAGE && !n->gone && rvw_meets(n->area, want) && (!n->shown || !(n->moving || V.sizing)))
                 rvw_picture(n, (int)(n->aim[L_BW] * V.dpi + .5f), (int)(n->aim[L_BH] * V.dpi + .5f));
 #ifdef REV_INSPECT
-        rvw_render(want, NULL);
+        rvw_render(want, 0);
         /* Redrawing a part must give the same picture as redrawing everything. */
         if (memcmp(&want, &all, sizeof all)) {
             size_t n = (size_t)V.pw * V.ph;
             uint8_t *part = rvw_mem(NULL, n * 4), *full = (uint8_t *)V.bits;
             memcpy(part, V.bits, n * 4);
-            rvw_render(all, NULL);
+            rvw_render(all, 0);
             for (size_t i = 0; i < n * 4; i++) if (i % 4 != 3 && abs(part[i] - full[i]) > 3) {
                 fprintf(stderr, "inspect: bug in Rev, stale pixel at %d,%d after redrawing %.0f,%.0f to %.0f,%.0f\n",
                     (int)(i / 4 % V.pw), (int)(i / 4 / V.pw), want.l, want.t, want.r, want.b);
@@ -893,6 +975,8 @@ static void rvw_paint(void) {
             }
             free(part);
         }
+#elif !defined _WIN32
+        rvw_render(want, true);
 #else
         /* Start right after the screen updates, so it never shows half a frame. */
         if (V.flush && V.shown && (int)want.t / STRIP != (int)(want.b - 1) / STRIP) V.flush();
@@ -968,6 +1052,23 @@ static rvw_node *rvw_hover(void) {
     if (change) rvw_aim();
     return hit;
 }
+#ifndef _WIN32
+static void rvw_edit_move(void) {}
+static void rvk_open(bool all);
+static void rvw_focus(rvw_node *n, bool by_key) {
+    if (n) n->changed = true;
+    if (V.focus) V.focus->changed = true;
+    V.by_key = by_key;
+    if (V.focus == n) { V.paint = true; return; }
+    V.focus = n;
+#ifndef REV_INSPECT
+    V.edit = n && n->kind == IS_FIELD;
+    if (V.edit) rvk_open(by_key);
+#endif
+    rvw_aim();
+}
+#else
+static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
 static void rvw_edit_move(void) {
     rvw_node *n = V.focus;
     if (!V.edit) return;
@@ -1039,6 +1140,7 @@ static void rvw_focus(rvw_node *n, bool by_key) {
 #endif
     rvw_aim();
 }
+#endif
 static rvw_node *rvw_walk(rvw_node *n, rvw_node *from, bool back, rvw_node **prev, bool *seen) {
     if (rvw_clicks(n) && n->show[L_OPACITY] > .01f) {
         if (*seen && !back) return n;
@@ -1142,6 +1244,11 @@ static void rvw_drag(void) {
     }
     e->x = V.mx; e->y = V.my; e->dx += dx; e->dy += dy;
 }
+#ifdef _WIN32
+#define DOUBLE_CLICK GetDoubleClickTime()
+#else
+#define DOUBLE_CLICK 400
+#endif
 static void rvw_release(rvw_node *n) {
     if (!n) return;
     n->changed = true;
@@ -1149,7 +1256,7 @@ static void rvw_release(rvw_node *n) {
     if (V.moved || !n->hot || !rvw_grabs(n)) return;
     if (rvw_clicks(n)) rvw_push(EV_CLICK, n->id, NULL);
     double now = rvw_now();
-    if (V.last_click == n->id && now - V.last_time <= GetDoubleClickTime()) {
+    if (V.last_click == n->id && now - V.last_time <= DOUBLE_CLICK) {
         if (n->want & V_BIT(EV_DOUBLE)) rvw_push(EV_DOUBLE, n->id, NULL);
         V.last_click = 0;
     } else { V.last_click = n->id; V.last_time = now; }
@@ -1159,26 +1266,34 @@ static void rvw_right(void) {
     while (n && !((n->want & V_BIT(EV_RIGHT)) && !(n->num[P_OFF] > 0))) n = n->up;
     if (n) rvw_push(EV_RIGHT, n->id, NULL);
 }
+static void rvw_key_named(const char *base, bool ctrl, bool alt, bool shift) {
+    char full[48];
+    if (!*base) return;
+    snprintf(full, sizeof full, "%s%s%s%s", ctrl ? "ctrl+" : "", alt ? "alt+" : "", shift ? "shift+" : "", base);
+    if (!rvw_slide_key(full)) rvw_push(EV_KEY, 0, full);
+}
+#ifdef _WIN32
 static void rvw_key(WPARAM k) {
     static const struct { int vk; const char *name; } names[] = {
         {VK_SPACE, "space"}, {VK_RETURN, "enter"}, {VK_ESCAPE, "escape"}, {VK_LEFT, "left"}, {VK_RIGHT, "right"}, {VK_UP, "up"},
         {VK_DOWN, "down"}, {VK_DELETE, "delete"}, {VK_BACK, "backspace"}, {VK_HOME, "home"}, {VK_END, "end"},
         {VK_PRIOR, "pageup"}, {VK_NEXT, "pagedown"},
         {VK_MEDIA_PLAY_PAUSE, "media_play"}, {VK_MEDIA_NEXT_TRACK, "media_next"}, {VK_MEDIA_PREV_TRACK, "media_previous"}, {VK_MEDIA_STOP, "media_stop"}};
-    char base[16] = "", full[32];
+    char base[16] = "";
     if ((k >= 'A' && k <= 'Z') || (k >= '0' && k <= '9')) snprintf(base, sizeof base, "%c", k >= 'A' ? (char)k + 32 : (char)k);
     if (k >= VK_F1 && k <= VK_F12) snprintf(base, sizeof base, "f%d", (int)(k - VK_F1 + 1));
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (names[i].vk == (int)k) snprintf(base, sizeof base, "%s", names[i].name);
-    if (!*base) return;
-    snprintf(full, sizeof full, "%s%s%s%s", GetKeyState(VK_CONTROL) < 0 ? "ctrl+" : "", GetKeyState(VK_MENU) < 0 ? "alt+" : "",
-             GetKeyState(VK_SHIFT) < 0 ? "shift+" : "", base);
-    if (!rvw_slide_key(full)) rvw_push(EV_KEY, 0, full);
+    rvw_key_named(base, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0, GetKeyState(VK_SHIFT) < 0);
 }
 static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && wp == VK_TAB) { rvw_tab(GetKeyState(VK_SHIFT) < 0); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { rvw_focus(NULL, false); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_RETURN && V.focus && (!V.edit_tall || GetKeyState(VK_CONTROL) < 0)) { rvw_push(EV_SUBMIT, V.focus->id, NULL); return 0; }
     if (msg == WM_KEYDOWN && wp == 'A' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) { SendMessageW(w, EM_SETSEL, 0, -1); return 0; }
+    /* Shortcuts the typing box has no use for belong to the app. */
+    if (msg == WM_KEYDOWN && ((wp >= VK_F1 && wp <= VK_F12) || (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
+        ((wp >= '0' && wp <= '9') || (wp >= 'A' && wp <= 'Z' && !strchr("ACVXYZ", (int)wp)))))) { rvw_key(wp); return 0; }
+    if (msg == WM_CHAR && (wp < 32 && wp != 3 && wp != 8 && wp != 22 && wp != 24 && wp != 25 && wp != 26 && wp != '\r')) return 0;
     if (msg == WM_CHAR && (wp == '\t' || (wp == '\r' && !V.edit_tall) || wp == '\n' || wp == 1 || wp == 27)) return 0;
     if (msg == WM_MOUSEWHEEL) {
         /* Scrolls its own lines first, then whatever it is in. */
@@ -1396,6 +1511,9 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
+#elif !defined REV_INSPECT
+/* REV_X11 */
+#endif
 
 #ifdef REV_INSPECT
 /* `rev inspect`: no window appears and time is simulated, so the same steps
@@ -1462,9 +1580,13 @@ static void rvw_shot(const char *path) {
     }
     for (uint32_t i = 0; i < raw; i++) { a = (a + line[i]) % 65521; b = (b + a) % 65521; }
     rvw_be32(p, b << 16 | a); p += 4;
+#ifdef _WIN32
     wchar_t wide[1024];
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1024);
     FILE *f = _wfopen(wide, L"wb");
+#else
+    FILE *f = fopen(path, "wb");
+#endif
     if (!f) { fprintf(stderr, "inspect: cannot write %s\n", path); exit(2); }
     rvw_be32(head, V.pw); rvw_be32(head + 4, V.ph); head[8] = 8; head[9] = 2;
     fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
@@ -1488,7 +1610,11 @@ static bool rvw_next_step(void) {
     char *arg = strchr(at, ' ');
     if (arg) *arg++ = 0; else arg = "";
     wchar_t want[512];
+#ifdef _WIN32
     MultiByteToWideChar(CP_UTF8, 0, arg, -1, want, 512);
+#else
+    want[rvo_wide(arg, (int)min(strlen(arg), 511), want)] = 0;
+#endif
     rvw_rest = 0;
     if (!strcmp(at, "wait")) rvw_rest = atof(arg);
     if (!strcmp(at, "key") && !rvw_slide_key(arg)) rvw_push(EV_KEY, 0, arg);
@@ -1560,6 +1686,18 @@ REV_API void rev_view_shut(int line, int col) {
     if (!V.open) return;
     V.run++;
     rvw_sweep();
+#ifndef _WIN32
+#ifndef REV_INSPECT
+    x_shut();
+    rvk_forget();
+    free(K.past); free(K.cell);
+    memset(&K, 0, sizeof K);
+#endif
+    free(V.floats);
+    free(V.bits);
+    rvt_end();
+    rvp_end();
+#else
     if (V.edit) DestroyWindow(V.edit);
     HWND w = V.win;
     V.win = NULL;
@@ -1572,6 +1710,7 @@ REV_API void rev_view_shut(int line, int col) {
     if (V.dc) DeleteDC(V.dc);
     if (V.bitmap) DeleteObject(V.bitmap);
     if (V.timer) CloseHandle(V.timer);
+#endif
     memset(&V, 0, sizeof V);
 }
 REV_API void rev_view_open(rev_str title, double w, double h, bool frame, int line, int col) {
@@ -1579,6 +1718,16 @@ REV_API void rev_view_open(rev_str title, double w, double h, bool frame, int li
     rev_view_shut(line, col);
     V.dpi = 1;
     V.frameless = !frame;
+#ifndef _WIN32
+#ifdef REV_INSPECT
+    const char *size = getenv("REV_INSPECT_SIZE");
+    int iw, ih;
+    if (size && sscanf(size, "%dx%d", &iw, &ih) == 2) { w = iw; h = ih; }
+    V.win_w = (int)w; V.win_h = (int)h;
+#else
+    x_open(title, w, h, frame, line, col);
+#endif
+#else
 #ifndef REV_INSPECT
     typedef BOOL(WINAPI *aware_fn)(HANDLE);
     typedef UINT(WINAPI *dpi_fn)(HWND);
@@ -1643,6 +1792,7 @@ REV_API void rev_view_open(rev_str title, double w, double h, bool frame, int li
     if (!V.timer) rev_panic("window creation failed", line, col);
 #endif
     V.dc = CreateCompatibleDC(NULL);
+#endif
     rvw_surface();
     V.begin = rvw_now();
     V.open = true;
@@ -1681,6 +1831,8 @@ REV_API bool rev_view_frame(int line, int col) {
             V.shown = true;
 #ifdef REV_LIVE
             rvl_show();
+#elif !defined _WIN32
+            X.MapWindow(X.d, V.win);
 #else
             ShowWindow(V.win, SW_SHOWDEFAULT);
             V.again = false;
@@ -1690,7 +1842,9 @@ REV_API bool rev_view_frame(int line, int col) {
     }
     V.ev = (rvw_event){0};
     while (V.started) {
-#ifndef REV_INSPECT
+#if !defined _WIN32 && !defined REV_INSPECT
+        x_events();
+#elif !defined REV_INSPECT
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) V.closed = true;
@@ -1739,7 +1893,15 @@ REV_API bool rev_view_frame(int line, int col) {
         rvw_paint();
         if (V.live) break;
 #else
+#ifdef _WIN32
         bool hidden = IsIconic(V.win) || !IsWindowVisible(V.win);
+#else
+        bool hidden = X.hidden || !X.mapped;
+        if (V.edit && !V.away && !hidden) {
+            if (now >= K.blink) { K.dim = !K.dim; K.blink = now + 530; V.focus->changed = V.paint = true; V.next_frame = fmin(V.next_frame, now); }
+            due = fmin(due, K.blink);
+        }
+#endif
         if (now >= V.next_frame && !hidden) {
             bool busy = rvw_step(now);
             if (busy || V.paint) rvw_paint();
@@ -1749,12 +1911,16 @@ REV_API bool rev_view_frame(int line, int col) {
             }
         }
         if (V.next_frame > now && !hidden) due = fmin(due, V.next_frame);
+#ifndef _WIN32
+        x_wait(due < 1e299 ? fmax(due - now, 0) : -1);
+#else
         if (due < 1e299) {
             LARGE_INTEGER t;
             t.QuadPart = -(LONGLONG)(fmax(due - now, 0) * 10000) - 1;
             SetWaitableTimer(V.timer, &t, 0, NULL, NULL, FALSE);
         }
         MsgWaitForMultipleObjectsEx(due < 1e299 ? 1 : 0, &V.timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+#endif
 #endif
     }
     rvw_begin_run();
@@ -1893,10 +2059,16 @@ REV_API rev_str rev_view_input(rev_str now, int line, int col) {
         free(n->value);
         n->value = w;
         n->type_size = 0; n->changed = true;
+#ifndef _WIN32
+#ifndef REV_INSPECT
+        if (V.focus == n && V.edit) { rvk_forget(); rvk_go((int)wcslen(w), false); }
+#endif
+#else
         if (V.focus == n && V.edit) {
             rvw_edit_put(w);
             SendMessageW(V.edit, EM_SETSEL, 0x7fffffff, -1);
         }
+#endif
     } else free(w);
     return rev_copy(rev_str_ptr(&now), rev_str_len(now));
 }
@@ -1957,13 +2129,17 @@ REV_API bool rev_app_maximized(int line, int col) { (void)line; (void)col; retur
 REV_API bool rev_app_focused(int line, int col) { (void)line; (void)col; return !V.away; }
 REV_API void rev_app_minimize(int line, int col) {
     (void)line; (void)col;
-#ifndef REV_INSPECT
+#if !defined _WIN32 && !defined REV_INSPECT
+    if (V.open) X.IconifyWindow(X.d, V.win, X.screen);
+#elif !defined REV_INSPECT
     if (V.open) ShowWindow(V.win, SW_MINIMIZE);
 #endif
 }
 REV_API void rev_app_maximize(int line, int col) {
     (void)line; (void)col;
-#ifndef REV_INSPECT
+#if !defined _WIN32 && !defined REV_INSPECT
+    if (V.open) x_maximize();
+#elif !defined REV_INSPECT
     if (V.open) ShowWindow(V.win, IsZoomed(V.win) ? SW_RESTORE : SW_MAXIMIZE);
 #endif
 }
