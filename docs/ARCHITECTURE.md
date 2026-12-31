@@ -27,6 +27,8 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `src/prove.rs` | Range analysis for eliminating redundant checks |
 | `src/codegen.rs` | Typed tree to C, including where values are freed |
 | `src/parts.rs` | Compiles only what an edit changed, for `run`, `test` and `inspect` |
+| `src/live.rs`, `runtime/live.h` | `rev run --live`: swaps in the new program and passes on its variables |
+| `src/packages.rs` | `rev add`: fetches packages with git and finds them for `import` |
 | `src/builtins.rs` | Table of library functions written in C |
 | `runtime/rev_rt.h` | Small runtime included in each program |
 | `src/main.rs` | Command line, runs the C compiler |
@@ -75,6 +77,8 @@ that is a Rev bug and the message says so.
 
 `cargo test` runs every file in:
 
+- `tests/live.rs`: real windows that take edits, and damaged saved variables
+- `tests/packages.rs`: packages from git repositories on the same computer
 - `tests/parts.rs`: edits must never give an old result, nor compile too much
 - `tests/run`: must print exactly its `# expect:` lines
 - `tests/panic`: must exit with 101 and the `# panic:` text

@@ -243,6 +243,21 @@ canvas(height: 200, live: true) {
 second. Use it only for drawing that needs it. `app_time()` is in seconds.
 `app_width()` and `app_height()` are the window's size.
 
+## Changing an app while it is open
+
+`rev run --live main.rev` updates the open window each time you save. The app keeps
+its variables, its place on the screen and how far it was scrolled. It covers every
+`var` and `mut` that the `app` block uses.
+
+- A variable starts fresh if you change its type or its first value, or if it holds a
+  running `Task`.
+- If the code has a mistake, or the new version stops before it shows a window, the
+  old one stays open. After a crash while starting it takes up to five seconds
+  before the old one reacts again.
+- It is a new program that takes over from the old one. Code before `app` runs again,
+  code after it does not run for the old one, and music and tasks stop.
+- `rev build` puts none of this in your exe.
+
 ## Checking an app without looking at it
 
 `rev inspect main.rev` runs the app without showing a window, prints each
@@ -258,6 +273,9 @@ rev inspect main.rev --click Add --click Add --wait 300 --shot after.png
 `pick_folder`. Sound is silent and follows the simulated time.
 `--click` and `--hover` also accept an element's `key`, which helps with icons.
 `OVERFLOWS` marks an element that sticks out of its parent.
+
+`--state <file>` starts with the variables in that file and saves them there at the
+end, so that you can go on from where the last `rev inspect` stopped, also after an edit.
 
 ## Cost
 

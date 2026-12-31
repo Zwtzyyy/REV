@@ -123,7 +123,7 @@ fn plan(code: &Code, inspect: bool, files: &str, files_key: String) -> Option<Ve
 
     let mut flags = String::new();
     if inspect { flags += "#define REV_INSPECT\n"; }
-    for l in code.defs.lines().filter(|l| ["#define REV_VIEW", "#define COBJMACROS", "#define REV_TYPES"].contains(l)) {
+    for l in code.defs.lines().filter(|l| ["#define REV_VIEW", "#define COBJMACROS", "#define REV_TYPES", "#define REV_LIVE"].contains(l)) {
         if !flags.lines().any(|f| f == l) { flags += &format!("{l}\n"); }
     }
     if !code.view.is_empty() {
@@ -133,7 +133,7 @@ fn plan(code: &Code, inspect: bool, files: &str, files_key: String) -> Option<Ve
     }
     // The runtime's own functions, as one part that hardly ever changes.
     let com = !code.images.is_empty();
-    let defs: String = code.defs.lines().filter(|l| !matches!(*l, "#define REV_VIEW" | "#define REV_TYPES") && (com || *l != "#define COBJMACROS"))
+    let defs: String = code.defs.lines().filter(|l| !matches!(*l, "#define REV_VIEW" | "#define REV_TYPES" | "#define REV_LIVE") && (com || *l != "#define COBJMACROS"))
         .map(|l| format!("{l}\n")).collect();
     // `rev inspect` gives music the simulated time of the app.
     let time = if code.defs.contains("#define REV_SOUND_APP\n") { "double rev_app_time(int line, int col);\n" } else { "" };

@@ -7,8 +7,10 @@ mod codegen;
 mod diag;
 mod font;
 mod hir;
+mod live;
 mod lexer;
 mod own;
+mod packages;
 mod parser;
 mod parts;
 mod prove;
@@ -22,10 +24,12 @@ const USAGE: &str = "\
 REV compiler by Zwtzy
 
   rev new <directory> [--app]    create a small project, or one with a window
+  rev add <user/repo>[@version] fetch a package; alone, fetches all in rev.packages
   rev doctor                    check host and C toolchain
   rev --version                 print compiler version
 
   rev run <file.rev> [args...]  build and run; args go to the program
+  rev run --live <file.rev>     the same, and update the open app when you save the code
   rev build <file.rev> [-o out] build a native program
   rev test <file.rev>           run all `test \"...\" { ... }` blocks
   rev check [--json] <file.rev>          report errors only
@@ -39,6 +43,7 @@ Steps for inspect run in order, with simulated time:
   --scroll <label>=<distance>  the scroll that this is in
   --size <W>x<H>  window size     --shot <out.png>  save a picture at the end
   --pick <folder> answers pick_folder
+  --state <file>  start with the variables in this file, and save them there at the end
 
 `check --stdin` reads the text from standard input, for editors with unsaved files.
 
@@ -90,6 +95,14 @@ fn real_main() -> i32 {
             println!("rev run \"{}\"\nrev test \"{}\"", file.display(), file.display());
             return 0;
         }
+        "add" => {
+            let what = args.next();
+            if args.next().is_some() { return fail("add one package at a time"); }
+            return match packages::add(what.as_deref()) {
+                Ok(()) => 0,
+                Err(e) => fail(e),
+            };
+        }
         "words" => {
             println!("{}", words());
             return 0;
@@ -117,7 +130,7 @@ fn real_main() -> i32 {
     let (mut file, mut out, mut debug, mut checked, mut native) = (None, None, false, false, false);
     let mut target = "host";
     let (mut json, mut stdin) = (false, false);
-    let mut windowed = false;
+    let (mut windowed, mut live) = (false, false);
     let inspect = command == "inspect";
     let (mut steps, mut size, mut shot) = (String::new(), String::new(), None);
     let mut libs = vec![];
@@ -126,16 +139,18 @@ fn real_main() -> i32 {
         match a.as_str() {
             _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
             "--tab" if inspect => steps.push_str("tab\n"),
-            "--click" | "--right-click" | "--double-click" | "--drag" | "--scroll" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" | "--pick" if inspect => {
+            "--click" | "--right-click" | "--double-click" | "--drag" | "--scroll" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" | "--pick" | "--state" if inspect => {
                 let Some(v) = args.next() else { return fail(format!("`{a}` needs a value")) };
                 match a.as_str() {
                     "--size" => size = v,
                     "--shot" => shot = Some(v),
                     // Read by the program, which starts with the same environment.
                     "--pick" => std::env::set_var("REV_INSPECT_PICK", v),
+                    "--state" => { std::env::set_var("REV_INSPECT_STATE", v); live = true; }
                     _ => steps += &format!("{} {}\n", &a[2..], v.replace('\n', " ")),
                 }
             }
+            "--live" if command == "run" => live = true,
             "--json" if command == "check" => json = true,
             "--stdin" if command == "check" => stdin = true,
             "--freestanding" | "--uefi" => {
@@ -163,6 +178,11 @@ fn real_main() -> i32 {
         }
     }
     let Some(file) = file else { return fail("give a source file, as in `rev run hello.rev`") };
+    if live && !inspect {
+        if !cfg!(windows) { return fail("`--live` works on Windows only for now"); }
+        if debug || checked || native { return fail("`--live` cannot be combined with --debug, --checked or --native"); }
+        return live::run(&file, &passed, &libs);
+    }
     let text = match if stdin { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&file) } {
         Ok(t) => t,
         Err(e) if json => {
@@ -177,16 +197,12 @@ fn real_main() -> i32 {
     let prog = match analyse(&mut src, command == "test", &mut bundles) {
         Ok(p) => p,
         Err(mut diags) => {
-            diags.sort_by_key(|d| d.span.lo);
             if json {
+                diags.sort_by_key(|d| d.span.lo);
                 println!("{}", src.json(&diags));
-                return 1;
+            } else {
+                report(&src, diags);
             }
-            for d in &diags {
-                eprintln!("{}", src.render(d));
-            }
-            let s = if diags.len() == 1 { "" } else { "s" };
-            eprintln!("{} error{s}", diags.len());
             return 1;
         }
     };
@@ -214,26 +230,13 @@ fn real_main() -> i32 {
     }
     let proof = prove::prove(&prog);
     if cfg!(windows) && target == "host" && matches!(command.as_str(), "run" | "test" | "inspect") && !(debug || checked || native) {
-        let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
-        let app = codegen::pieces(&prog, &src, &proof, target, true).ok().filter(|c| !inspect || !c.view.is_empty()).and_then(|code| {
-            let mut link: Vec<String> = system_libs(&code.defs).iter().map(|l| l.to_string()).collect();
-            link.extend(libs.iter().map(|l| format!("-l{l}")));
-            let cc = std::env::var("REV_CC").ok();
-            let ready = if cc.is_none() { own_gcc().and_then(|_| Some(std::env::current_exe().ok()?.parent()?.join("engine"))) } else { None };
-            let cc = cc.or_else(own_gcc).unwrap_or_else(|| "gcc".into());
-            let given = bundles.clone();
-            parts::build(&cc, ready.as_deref(), &code, inspect, &link, !libs.is_empty(), &cache_dir()?, || parts::files_key(&given), || {
-                unpack_fonts(&mut bundles, &temp).ok()?;
-                Some(bundle_c(&bundles))
-            })
-        });
-        let _ = std::fs::remove_dir_all(&temp);
+        let app = quick(&prog, &src, &proof, &mut bundles, &libs, inspect, live).map(|a| a.0);
         if std::env::var("REV_PARTS").is_ok_and(|v| v == "only") { return app.is_none() as i32; }
         if let Some(app) = app {
             return start(&app, &passed, inspect.then_some((steps, size)), shot);
         }
     }
-    let mut c = codegen::generate(&prog, &src, &proof, target);
+    let mut c = codegen::generate(&prog, &src, &proof, target, live);
     let mut files = String::new();
     let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
     if c.contains("#define REV_VIEW\n") {
@@ -273,6 +276,33 @@ fn real_main() -> i32 {
     };
     let _ = std::fs::remove_dir_all(&temp);
     code
+}
+
+fn report(src: &Source, mut diags: Vec<Diag>) {
+    diags.sort_by_key(|d| d.span.lo);
+    for d in &diags {
+        eprintln!("{}", src.render(d));
+    }
+    eprintln!("{} error{}", diags.len(), if diags.len() == 1 { "" } else { "s" });
+}
+
+/// Builds from parts, compiling only what changed. Gives the program and whether it
+/// has an `app`, or `None` if it has to be built the ordinary way.
+fn quick(prog: &hir::Program, src: &Source, proof: &prove::ProgramProof, bundles: &mut [(String, PathBuf)], libs: &[String], inspect: bool, live: bool) -> Option<(PathBuf, bool)> {
+    let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
+    let code = codegen::pieces(prog, src, proof, "host", true, live).ok().filter(|c| !inspect || !c.view.is_empty())?;
+    let mut link: Vec<String> = system_libs(&code.defs).iter().map(|l| l.to_string()).collect();
+    link.extend(libs.iter().map(|l| format!("-l{l}")));
+    let cc = std::env::var("REV_CC").ok();
+    let ready = if cc.is_none() { own_gcc().and_then(|_| Some(std::env::current_exe().ok()?.parent()?.join("engine"))) } else { None };
+    let cc = cc.or_else(own_gcc).unwrap_or_else(|| "gcc".into());
+    let given = bundles.to_vec();
+    let app = parts::build(&cc, ready.as_deref(), &code, inspect, &link, !libs.is_empty(), &cache_dir()?, || parts::files_key(&given), || {
+        unpack_fonts(bundles, &temp).ok()?;
+        Some(bundle_c(bundles))
+    });
+    let _ = std::fs::remove_dir_all(&temp);
+    Some((app?, !code.view.is_empty()))
 }
 
 /// Later stages run only if earlier ones found nothing wrong.
@@ -381,9 +411,13 @@ fn parse_file(
         let mut target = base.join(&rel);
         if target.extension().is_none() {
             target.set_extension("rev");
+            if !target.is_file() {
+                if let Some(p) = packages::find(base, &rel) { target = p; }
+            }
         }
         let text = std::fs::read_to_string(&target).map_err(|e| {
-            vec![Diag::new("E0002", span, format!("cannot import `{}`: {e}", target.display()))]
+            let d = Diag::new("E0002", span, format!("cannot import `{}`: {e}", target.display()));
+            vec![d.help("a package comes with `rev add user/repo`, and `rev add` alone fetches those in rev.packages")]
         })?;
         let start = src.add(target.to_string_lossy().replace('\\', "/"), &text);
         let child = parse_file(&target, src, start, seen, bundles)?;

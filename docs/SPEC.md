@@ -243,6 +243,20 @@ UTF-8 on every system.
 | `strip_prefix(s, prefix)` | `Option[str]` |
 | `contains`, `starts_with`, `ends_with` | `bool` |
 
+### Packages
+
+`rev add user/repo` fetches a package from GitHub into `packages/`, together with the
+packages it needs. An https address or a folder with a git repository works too, and
+`@v1` after it picks a tag, a branch or a commit. Then `import "name"` finds
+`packages/name/name.rev` or `lib.rev`, in the folder of the file or one around it. A
+file of that name next to it wins. The name is that of the repository, without a
+leading `rev-`.
+
+`rev.packages` lists the exact commit of each. Keep it with your code: `rev add` alone
+fetches those same versions on another computer. To publish a package, push a git
+repository with a `lib.rev`. Adding a package runs nothing, but your program
+runs its code with all your rights, so add only what you trust.
+
 ### Local networking
 
 `tcp_listen_local(port: int) -> Result[int]` binds IPv4 loopback only
@@ -254,7 +268,8 @@ Other processes on the same machine can still connect.
 
 - Unbounded recursion ends in an operating-system stack overflow. The guard page
   stops it, but there is no Rev error message.
-- Relative imports merge definitions. Namespaced visibility and closures remain incomplete.
+- Imports merge definitions, also those of packages, so two packages that define the
+  same name cannot be used together yet. Closures remain incomplete.
 - `Result` errors are plain text only.
 - Hosted programs require a C library. [OS targets](SYSTEMS.md) use a reduced subset.
 

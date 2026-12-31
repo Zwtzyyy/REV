@@ -118,7 +118,7 @@ async function defined(doc) {
     seen.add(file);
     for (const s of text.symbols(content)) all.push({ ...s, file });
     for (const i of text.imports(content)) {
-      const next = path.resolve(path.dirname(file), i);
+      const next = text.locate(path.dirname(file), i, fs.existsSync);
       const open = vscode.workspace.textDocuments.find(d => d.uri.fsPath.toLowerCase() === next.toLowerCase());
       try { visit(next, open ? open.getText() : fs.readFileSync(next, 'utf8')); } catch { /* the compiler reports it */ }
     }
@@ -251,7 +251,7 @@ function outline(doc) {
 async function define(doc, at) {
   const range = doc.getWordRangeAtPosition(at, /[A-Za-z_]\w*/);
   const line = doc.lineAt(at).text, file = /^\s*import\s+"([^"]+)"/.exec(line);
-  if (file) return new vscode.Location(vscode.Uri.file(path.resolve(path.dirname(doc.uri.fsPath), text.imports(line)[0])), new vscode.Position(0, 0));
+  if (file) return new vscode.Location(vscode.Uri.file(text.locate(path.dirname(doc.uri.fsPath), text.imports(line)[0], fs.existsSync)), new vscode.Position(0, 0));
   if (!range) return;
   const s = (await defined(doc)).find(x => x.name === doc.getText(range) && x.kind !== 'test');
   if (s) return new vscode.Location(vscode.Uri.file(s.file), new vscode.Position(s.line, s.column));
@@ -287,12 +287,12 @@ async function current() {
   return editor.document;
 }
 
-async function start(command, extra = []) {
+async function start(command, extra = [], options = []) {
   const doc = await current(), exe = rev();
   if (!doc || !exe) return;
   const folder = path.dirname(doc.uri.fsPath);
-  const run = new vscode.ProcessExecution(exe, [command, doc.uri.fsPath, ...extra], { cwd: folder });
-  const task = new vscode.Task({ type: 'rev', command }, vscode.workspace.workspaceFolders ? vscode.TaskScope.Workspace : vscode.TaskScope.Global, `${command} ${path.basename(doc.uri.fsPath)}`, 'rev', run, []);
+  const run = new vscode.ProcessExecution(exe, [command, ...options, doc.uri.fsPath, ...extra], { cwd: folder });
+  const task = new vscode.Task({ type: 'rev', command }, vscode.workspace.workspaceFolders ? vscode.TaskScope.Workspace : vscode.TaskScope.Global, `${[command, ...options].join(' ')} ${path.basename(doc.uri.fsPath)}`, 'rev', run, []);
   task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true };
   // The first task in a new window can end before its terminal is ready. Its
   // program was then never started, so it is safe to try once more.
@@ -364,7 +364,7 @@ function lenses(doc) {
   const main = all.find(s => s.kind === 'fn' && s.name === 'main');
   if (main) {
     add(main, '$(play) Run', 'rev.run');
-    if (/^\s*app\s*\(/m.test(doc.getText())) add(main, 'Picture', 'rev.preview');
+    if (/^\s*app\s*\(/m.test(doc.getText())) { add(main, '$(zap) Run live', 'rev.live'); add(main, 'Picture', 'rev.preview'); }
   }
   const test = all.find(s => s.kind === 'test');
   if (test) add(test, '$(beaker) Run all tests', 'rev.test');
@@ -412,6 +412,7 @@ function activate(context) {
       }
     }),
     C.registerCommand('rev.run', () => start('run')), C.registerCommand('rev.test', () => start('test')),
+    C.registerCommand('rev.live', () => start('run', [], ['--live'])),
     C.registerCommand('rev.build', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) return;

@@ -1217,9 +1217,16 @@ static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
     return out;
 }
+#ifdef REV_LIVE
+static void rvl_ask(void);
+#endif
 static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (w != V.win) return DefWindowProcW(w, msg, wp, lp);
     switch (msg) {
+#ifdef REV_LIVE
+    case WM_APP + 77: rvl_ask(); return 0;
+    case WM_APP + 78: fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); return 0;
+#endif
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -1543,6 +1550,10 @@ static bool rvw_next_step(void) {
 }
 #endif
 
+#ifdef REV_LIVE
+/* REV_LIVE_IMPL */
+#endif
+
 /* ---- what the compiler calls ---- */
 REV_API void rev_view_shut(int line, int col) {
     (void)line; (void)col;
@@ -1635,6 +1646,9 @@ REV_API void rev_view_open(rev_str title, double w, double h, bool frame, int li
     rvw_surface();
     V.begin = rvw_now();
     V.open = true;
+#ifdef REV_LIVE
+    L.ask_w = (float)w; L.ask_h = (float)h;
+#endif
 }
 static void rvw_begin_run(void) {
     V.run++;
@@ -1656,14 +1670,21 @@ REV_API bool rev_view_frame(int line, int col) {
             return true;
         }
         rvw_layout();
+#ifdef REV_LIVE
+        rvl_scroll_back();
+#endif
         rvw_step(rvw_now());
         rvw_hover();
         rvw_paint();
 #ifndef REV_INSPECT
         if (!V.shown) {
             V.shown = true;
+#ifdef REV_LIVE
+            rvl_show();
+#else
             ShowWindow(V.win, SW_SHOWDEFAULT);
             V.again = false;
+#endif
         }
 #endif
     }
@@ -1678,6 +1699,9 @@ REV_API bool rev_view_frame(int line, int col) {
         }
 #endif
         if (V.closed) return false;
+#if defined REV_LIVE && !defined REV_INSPECT
+        if (rvl_waits()) continue;
+#endif
         if (V.q_head != V.q_tail) {
             V.ev = V.q[V.q_head];
             V.q_head = (V.q_head + 1) & 63;
@@ -1702,6 +1726,9 @@ REV_API bool rev_view_frame(int line, int col) {
             rvw_step(now);
             rvw_paint();
             fflush(stdout);
+#ifdef REV_LIVE
+            rvl_save(L"");
+#endif
             rvw_print(V.root, 0, 0, 0);
             if (shot) rvw_shot(shot);
             return false;

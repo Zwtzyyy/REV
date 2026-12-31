@@ -50,6 +50,9 @@ struct Gen<'a> {
     scaled: Option<Scaled>,
     unsafe_depth: usize,
     /// Lines count from the start of their function (see parts.rs).
+    /// For `rev run --live`: variables can move to a newer build of the program.
+    live: bool,
+    keeps: BTreeSet<Ty>,
     apart: bool,
     uses_net: bool,
     uses_ui: bool,
@@ -125,15 +128,15 @@ impl Code {
     }
 }
 
-pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -> String {
-    match pieces(p, src, proof, target, false) {
+pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str, live: bool) -> String {
+    match pieces(p, src, proof, target, false, live) {
         Ok(code) => code.text(),
         Err(text) => text,
     }
 }
 
 /// `Err` holds the finished code of an OS target.
-pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apart: bool) -> Result<Code, String> {
+pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apart: bool, live: bool) -> Result<Code, String> {
     let mut g = Gen {
         p,
         src,
@@ -153,6 +156,8 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         scaled: None,
         unsafe_depth: 0,
         apart,
+        live,
+        keeps: BTreeSet::new(),
         uses_net: false,
         uses_ui: false,
         surface: false,
@@ -228,9 +233,10 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
     };
     let view = if g.uses_view {
         defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
+        if live { defs.push_str("#define REV_LIVE\n"); }
         if bodies.iter().any(|b| b.2.contains("rev_view_input(")) { defs.push_str("#define REV_TYPES\n"); }
         let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
-        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
+        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_LIVE_IMPL */", if live { include_str!("../runtime/live.h") } else { "" }).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
     } else {
         String::new()
     };
@@ -276,7 +282,7 @@ pub fn engine_file(flags: &str, view: &str) -> String {
 pub fn split(code: &str, files: &str) -> Option<(String, String)> {
     let (before, rest) = code.split_once(ENGINE_START)?;
     let (engine, after) = rest.split_once(ENGINE_END)?;
-    let flags: String = before.lines().filter(|l| ["#define REV_VIEW", "#define COBJMACROS", "#define REV_TYPES", "#define REV_INSPECT"].contains(l))
+    let flags: String = before.lines().filter(|l| ["#define REV_VIEW", "#define COBJMACROS", "#define REV_TYPES", "#define REV_INSPECT", "#define REV_LIVE"].contains(l))
         .map(|l| format!("{l}\n")).collect();
     let calls: String = engine.lines().filter_map(|l| l.strip_prefix("REV_API ")).filter_map(|l| l.split_once(") {"))
         .map(|(head, _)| format!("{head});\n")).collect();
@@ -401,6 +407,123 @@ impl<'a> Gen<'a> {
         for t in &owners {
             self.helpers(t);
         }
+        let keeps: Vec<Ty> = self.keeps.iter().cloned().collect();
+        for t in &keeps {
+            let n = self.ty_name(t);
+            line!(self, "REV_FN void keep_{n}(rev_keep *k, {n} *v);\nstatic void live_{n}(rev_keep *k, void *v);");
+        }
+        for t in &keeps {
+            self.keep(t);
+        }
+    }
+
+    /// Whether a variable of this type can be carried over by `rev run --live`.
+    /// Notes the types in it, whose helpers are then written.
+    fn keepable(&mut self, t: &Ty) -> bool {
+        let (mut all, mut left) = (BTreeSet::new(), vec![t.clone()]);
+        while let Some(t) = left.pop() {
+            if matches!(t, Ty::Task(_) | Ty::Nothing | Ty::Error) { return false; }
+            if !all.insert(t.clone()) { continue; }
+            match &t {
+                Ty::List(t) | Ty::Array(t, _) => left.push((**t).clone()),
+                Ty::Map(k, v) => left.extend([(**k).clone(), (**v).clone()]),
+                _ => left.extend(self.parts(&t)),
+            }
+        }
+        for t in &all { self.ty(t); }
+        self.keeps.extend(all);
+        true
+    }
+
+    /// Everything about a type that decides whether an old value still fits it.
+    fn shape(&self, t: &Ty, seen: &mut Vec<usize>) -> String {
+        let mut all = |ts: Vec<&Ty>| ts.into_iter().map(|t| self.shape(t, seen)).collect::<Vec<_>>().join(",");
+        match t {
+            Ty::List(t) => format!("[{}]", self.shape(t, seen)),
+            Ty::Array(t, n) => format!("[{};{n}]", self.shape(t, seen)),
+            Ty::Map(k, v) => format!("map({})", all(vec![k, v])),
+            Ty::Option(t) => format!("option({})", self.shape(t, seen)),
+            Ty::Result(t) => format!("result({})", self.shape(t, seen)),
+            Ty::Struct(i) => {
+                let s = &self.p.structs[*i];
+                if seen.contains(i) { return s.name.clone(); }
+                seen.push(*i);
+                let fields: Vec<String> = s.fields.iter().map(|f| format!("{}:{}", f.0, self.shape(&f.1, seen))).collect();
+                let kinds: Vec<String> = s.variants.iter()
+                    .map(|v| format!("{}({})", v.name, v.values.iter().map(|t| self.shape(t, seen)).collect::<Vec<_>>().join(","))).collect();
+                format!("{}{{{};{}}}", s.name, fields.join(","), kinds.join(","))
+            }
+            t => self.ty_name(t),
+        }
+    }
+
+    /// Writes a value to bytes or reads it back, depending on `k->load`. A value that
+    /// could not be read is left empty, so that it can still be dropped.
+    fn keep(&mut self, t: &Ty) {
+        let n = self.ty_name(t);
+        line!(self, "REV_FN void keep_{n}(rev_keep *k, {n} *v) {{");
+        match t {
+            Ty::Int(_) | Ty::Float(_) => line!(self, "    rev_keep_raw(k, v, sizeof *v);"),
+            Ty::Bool => line!(self, "    rev_keep_bool(k, v);"),
+            Ty::Str => line!(self, "    rev_keep_str(k, v);"),
+            Ty::Array(item, len) => line!(self, "    for (int64_t i = 0; i < {len}; i++) keep_{}(k, &v->ptr[i]);", self.ty_name(item)),
+            Ty::List(item) => {
+                let it = self.ty_name(item);
+                line!(self, "    int64_t n = rev_keep_len(k, k->load ? 0 : v->len);");
+                line!(self, "    if (!k->load) {{ for (int64_t i = 0; i < n; i++) keep_{it}(k, &v->ptr[i]); return; }}");
+                line!(self, "    *v = ({n}){{0}};\n    if (!n) return;");
+                line!(self, "    v->ptr = ({it} *)rev_alloc(n, sizeof({it})); v->cap = n;");
+                line!(self, "    for (int64_t i = 0; i < n && !k->bad; i++) {{ memset(&v->ptr[i], 0, sizeof({it})); keep_{it}(k, &v->ptr[i]); v->len++; }}");
+            }
+            Ty::Map(key, val) => {
+                let (a, b) = (self.ty_name(key), self.ty_name(val));
+                line!(self, "    int64_t n = rev_keep_len(k, k->load ? 0 : v->len);");
+                line!(self, "    if (!k->load) {{ for (int64_t i = 0; i < v->cap; i++) if (v->states[i] == 1) {{ keep_{a}(k, &v->keys[i]); keep_{b}(k, &v->vals[i]); }} return; }}");
+                line!(self, "    *v = ({n}){{0}};");
+                line!(self, "    for (int64_t i = 0; i < n && !k->bad; i++) {{\n        {a} x; {b} y;\n        memset(&x, 0, sizeof x); memset(&y, 0, sizeof y);");
+                line!(self, "        keep_{a}(k, &x); keep_{b}(k, &y);\n        map_set_{n}(v, x, y);\n    }}");
+            }
+            _ => {
+                if let Some(all) = self.variants(t) {
+                    line!(self, "    rev_keep_raw(k, &v->tag, 1);");
+                    line!(self, "    if (v->tag < 1 || v->tag > {}) {{ v->tag = 0; k->bad = true; return; }}", all.len());
+                    for (i, v) in all.iter().enumerate() {
+                        for (j, t) in v.values.iter().enumerate() {
+                            line!(self, "    if (v->tag == {0}) keep_{1}(k, &v->u.v{0}.f{j});", i + 1, self.ty_name(t));
+                        }
+                    }
+                } else if let Ty::Struct(i) = t {
+                    let fields = &self.p.structs[*i].fields;
+                    if fields.is_empty() { line!(self, "    uint8_t none = 0;\n    rev_keep_raw(k, &none, 1);"); }
+                    for f in fields {
+                        line!(self, "    keep_{}(k, &v->f_{});", self.ty_name(&f.1), f.0);
+                    }
+                }
+            }
+        }
+        let drop = |at: &str| if self.moves(t) { format!("{}({at}); ", self.drop_fn(t)) } else { String::new() };
+        let (new, old) = (drop("&x"), drop("to"));
+        line!(self, "}}\nstatic void live_{n}(rev_keep *k, void *v) {{\n    {n} *to = ({n} *)v, x;");
+        line!(self, "    if (!k->load) {{ keep_{n}(k, to); return; }}\n    memset(&x, 0, sizeof x);\n    keep_{n}(k, &x);");
+        line!(self, "    if (k->bad || k->at != k->len) {{ {new}return; }}\n    {old}*to = x;\n}}");
+    }
+
+    /// Tells the window which variables outlive an edit: every `var` and `mut` that
+    /// the app uses and that is older than its loop. `body` is the C code of that loop.
+    fn live_vars(&mut self, before: &str, body: &str) -> String {
+        let words = |s: &str| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map(String::from).collect::<HashSet<_>>();
+        let (made, used) = (words(before), words(body));
+        let (mut rows, mut n) = (String::new(), 0);
+        for (id, l) in self.f.locals.iter().enumerate() {
+            let c = self.local(id);
+            if !matches!(l.kind, LocalKind::Var | LocalKind::Mut) || !made.contains(&c) || !used.contains(&c) || !self.keepable(&l.ty) { continue; }
+            let at = if self.by_pointer(l) { c } else { format!("&{c}") };
+            n += 1;
+            let shape = crate::diag::number(self.shape(&l.ty, &mut vec![]).as_bytes());
+            rows += &format!("{{{}, UINT64_C({shape}), {at}, live_{}}}, ", c_string(&format!("{}.{}", self.f.name, l.name)), self.ty_name(&l.ty));
+        }
+        let t = self.fresh();
+        if n == 0 { "rev_view_live(NULL, 0);\n".into() } else { format!("rev_live_var {t}[] = {{{rows}}};\nrev_view_live({t}, {n});\n") }
     }
 
     fn define(&mut self, t: &Ty, done: &mut BTreeSet<Ty>) {
@@ -838,11 +961,19 @@ impl<'a> Gen<'a> {
                 }
             }
             Stmt::While { cond, body } => {
+                let app = self.live && matches!(&cond.kind, ExprKind::Op(Op::Native(n), _) if n.name == "view_frame");
+                let start = self.out.len();
                 line!(self, "for (;;) {{");
                 let c = self.full_value(cond);
                 line!(self, "if (!{c}) break;");
                 self.loop_body(body);
                 line!(self, "}}");
+                if app {
+                    let code = self.out.split_off(start);
+                    let before = self.out.clone();
+                    let table = self.live_vars(&before, &code);
+                    self.out += &(table + &code);
+                }
             }
             Stmt::Unsafe(body) => {
                 self.unsafe_depth += 1;

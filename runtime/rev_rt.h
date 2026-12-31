@@ -282,6 +282,9 @@ static void rev_restore_console(void) {
 static int rev_argc;
 static char **rev_argv;
 
+/* How `rev run --live` carries variables over; see live.h. Goes both ways. */
+typedef struct { uint8_t *p; size_t len, cap, at; bool load, bad; } rev_keep;
+typedef struct { const char *name; uint64_t type; void *at; void (*keep)(rev_keep *k, void *v); } rev_live_var;
 #define REV_API static __attribute__((unused))
 
 REV_FN rev_str rev_copy(const char *p, int64_t n) {

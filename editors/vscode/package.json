@@ -2,7 +2,7 @@
   "name": "rev-language",
   "displayName": "REV",
   "description": "Errors as you type, suggestions, one-click run and a live picture of your app for the REV language.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "Zwtzy",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/Zwtzyyy/REV.git", "directory": "editors/vscode" },
@@ -26,6 +26,7 @@
     ],
     "commands": [
       { "command": "rev.run", "title": "Run", "category": "REV", "icon": "$(play)" },
+      { "command": "rev.live", "title": "Run live, updating on save", "category": "REV", "icon": "$(zap)" },
       { "command": "rev.test", "title": "Test", "category": "REV", "icon": "$(beaker)" },
       { "command": "rev.build", "title": "Build an exe", "category": "REV", "icon": "$(package)" },
       { "command": "rev.preview", "title": "Show a picture of the app", "category": "REV", "icon": "$(open-preview)" },
@@ -34,6 +35,7 @@
     "menus": {
       "editor/title/run": [
         { "command": "rev.run", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "rev.live", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "rev.test", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@2" },
         { "command": "rev.build", "when": "resourceLangId == rev && isWorkspaceTrusted", "group": "1_run@3" }
       ],
@@ -42,6 +44,7 @@
       ],
       "commandPalette": [
         { "command": "rev.run", "when": "editorLangId == rev" },
+        { "command": "rev.live", "when": "editorLangId == rev" },
         { "command": "rev.test", "when": "editorLangId == rev" },
         { "command": "rev.build", "when": "editorLangId == rev" },
         { "command": "rev.preview", "when": "editorLangId == rev" }

@@ -1,5 +1,6 @@
 // What can be worked out from the text alone, without VS Code or the compiler.
 'use strict';
+const path = require('path');
 
 /** The line with the inside of strings and the comment blanked out. The outer quotes stay. */
 function bare(line) {
@@ -69,6 +70,19 @@ function imports(text) {
   return [...text.matchAll(/^\s*import\s+"([^"]+)"/gm)].map(m => /\.[^/\\]+$/.test(m[1]) ? m[1] : m[1] + '.rev');
 }
 
+/** The file an import means: one next to it, or the nearest package of that name. */
+function locate(folder, name, exists) {
+  const near = path.resolve(folder, name), plain = /^([a-z][a-z0-9_-]*)\.rev$/.exec(name);
+  if (!plain || exists(near)) return near;
+  for (let d = path.resolve(folder); ; d = path.dirname(d)) {
+    for (const f of [name, 'lib.rev']) {
+      const p = path.join(d, 'packages', plain[1], f);
+      if (exists(p)) return p;
+    }
+    if (d === path.dirname(d)) return near;
+  }
+}
+
 /** The call that the end of `before` is inside: its name, argument number and, if it is on one, the property. */
 function call(before) {
   const code = before.split(/\r?\n/).map((l, i, all) => i + 1 < all.length ? bare(l) : bare(l).padEnd(l.length)).join('\n');
@@ -115,4 +129,4 @@ function format(text) {
   }).join(eol);
 }
 
-module.exports = { bare, symbols, imports, call, format };
+module.exports = { bare, symbols, imports, locate, call, format };

@@ -105,6 +105,9 @@ A program built from parts can be slower, as GCC cannot optimise across them: fr
 to 60% in seven programs under `bench/`. Use `rev build` for programs you give to
 others and for benchmarks. `REV_PARTS=1` shows what was compiled.
 
+`rev run --live` took 1.6 to 1.8 s from saving to the new window in a music player of
+1,100 lines, for changes of one number in a view.
+
 ## Windows UI memory budget
 
 Target below 45,000,000 bytes for both peak private commit and summed

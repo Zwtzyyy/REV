@@ -3,6 +3,7 @@
 - Errors while you type, from the compiler itself, also in imported files
 - Suggestions for elements, properties, their values, built-in and your own functions
 - Hover, go to definition, outline, parameter hints, colour pickers and formatting
+- **Run live** keeps the app open and updates it each time you save
 - **Run**, **Test** and **Build an exe** in the editor's play menu. Ctrl+F5 runs.
 - **REV: Show a picture of the app** draws your app next to the code and again after
   each save. It runs the program without a window, so what it does to files is real.
