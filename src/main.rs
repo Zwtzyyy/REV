@@ -33,6 +33,7 @@ REV compiler by Zwtzy
 
 Steps for inspect run in order, with simulated time:
   --click <label>  --hover <label>  --type <text>  --key <name>  --tab  --wait <ms>
+  --right-click <label>  --double-click <label>  --drag <label>=<x>,<y>
   --size <W>x<H>  window size     --shot <out.png>  save a picture at the end
 
 Options for run and build (for run, put them before the file):
@@ -111,7 +112,7 @@ fn real_main() -> i32 {
         match a.as_str() {
             _ if file.is_some() && (command == "run" || command == "test") => passed.push(a),
             "--tab" if inspect => steps.push_str("tab\n"),
-            "--click" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" if inspect => {
+            "--click" | "--right-click" | "--double-click" | "--drag" | "--hover" | "--type" | "--key" | "--wait" | "--size" | "--shot" if inspect => {
                 let Some(v) = args.next() else { return fail(format!("`{a}` needs a value")) };
                 match a.as_str() {
                     "--size" => size = v,

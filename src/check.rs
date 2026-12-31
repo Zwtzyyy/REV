@@ -1267,8 +1267,21 @@ impl Checker {
             if !self.count(name, args.len(), n.params.len()) {
                 return self.bad(span);
             }
+            let mut n = n;
             let mut out = vec![];
-            for (i, (a, ty)) in args.iter().zip(&n.params).enumerate() {
+            if n.name == "view_slide" {
+                // A slider keeps the type of its variable, `int` or `float`.
+                let first = self.value(&args[0].expr, None);
+                if first.ty == Ty::Error {
+                    return self.bad(span);
+                }
+                if first.ty == Ty::Int(IntTy::INT) {
+                    n = NATIVES.iter().find(|n| n.name == "view_slide_int").unwrap();
+                    out.push(self.finish_arg(&args[0], first, "value", Access::Read, false));
+                }
+            }
+            let done = out.len();
+            for (i, (a, ty)) in args.iter().zip(&n.params).enumerate().skip(done) {
                 out.push(self.arg(a, "value", Access::Read, ty, method && i == 0));
             }
             return Expr { kind: ExprKind::Op(Op::Native(n), out), ty: n.ret.clone(), span };

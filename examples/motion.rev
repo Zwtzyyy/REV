@@ -135,6 +135,7 @@ fn main() {
                 text(songs[current].name, weight: 700, lines: 1)
                 text(songs[current].artist, size: 13, color: 0x9a9a9a, lines: 1)
             }
+            slider(mut seconds, key: "time", max: 59, width: 180)
             text("0:{seconds / 10}{seconds % 10}", size: 13, color: 0x9a9a9a)
             var label = "Play"
             if playing { label = "Pause" }

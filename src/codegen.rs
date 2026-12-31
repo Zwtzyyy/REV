@@ -1235,7 +1235,7 @@ impl<'a> Gen<'a> {
                 if matches!(n.name, "gpu_device" | "render_julia") {
                     self.uses_compute = true;
                 }
-                if n.name.starts_with("view_") || n.name.starts_with("app_") {
+                if ["view_", "app_", "pointer_", "drag_"].iter().any(|p| n.name.starts_with(p)) {
                     self.uses_view = true;
                 }
                 if n.name.starts_with("ui_web_") { self.web = true; }

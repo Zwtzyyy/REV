@@ -19,6 +19,14 @@ view bad(mut n: int, name: str) {
     }
 }
 
+view controls(volume: float, mut name: str) {
+    slider(volume) # error: E0002
+    slider(mut name, knobs: 2) # error: E0002
+    input(mut name) {
+        on drag { } # error: E0002
+    }
+}
+
 view value() -> int { # error: E0002
 }
 

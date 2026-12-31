@@ -92,6 +92,58 @@ fn styles_floats_pictures_and_icons() {
     assert!(!look(&["--click", "styled", "--click", "inside"]).contains("\"inside\""));
 }
 
+/// Exit code zero also means that redrawing parts matched redrawing everything.
+fn controls(steps: &[&str]) -> (String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_rev"))
+        .args(["inspect", "--checked"]).arg("tests/controls.rev").args(steps).output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\r', "");
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    (text(&o.stdout), text(&o.stderr))
+}
+
+#[test]
+fn sliders_follow_the_mouse_and_keys() {
+    // 400 wide less the 14 of the knob, so 193 is half of the way.
+    let (out, _) = controls(&["--drag", "volume=-193,0", "--drag", "count=900,0"]);
+    assert!(out.contains("vol 0") && out.contains("count 10 drops 1"), "{out}");
+    let (out, tree) = controls(&["--tab", "--key", "right", "--tab", "--key", "left", "--key", "left"]);
+    assert!(out.contains("vol 0.55 count 1 "), "{out}");
+    assert!(tree.contains("slider = 1 at 10,44 size 200x32 focused"), "{tree}");
+}
+
+#[test]
+fn dragging_and_other_clicks() {
+    let (out, tree) = controls(&["--drag", "box=100,5", "--double-click", "box", "--right-click", "box"]);
+    assert!(out.contains("twice 1 box 100.0 "), "{out}");
+    // The menu opens at the pointer, in the middle of the moved box.
+    assert!(tree.contains("button \"copy\" at 140,"), "{tree}");
+    let (_, tree) = controls(&["--right-click", "box", "--click", "copy"]);
+    assert!(!tree.contains("\"copy\""), "{tree}");
+}
+
+#[test]
+fn elements_leave_and_pictures_fade() {
+    let (_, tree) = controls(&["--click", "toggle", "--wait", "150"]);
+    assert!(tree.lines().any(|l| l.contains("row at") && l.ends_with(" leaving")), "{tree}");
+    // What leaves takes up no room any more.
+    assert!(tree.contains("image \"ramp.png\" at 10,363"), "{tree}");
+    let (_, tree) = controls(&["--click", "next", "--wait", "150"]);
+    assert_eq!(tree.lines().filter(|l| l.trim().starts_with("image") && !l.ends_with(" leaving")).count(), 1, "{tree}");
+    assert_eq!(tree.matches(" leaving").count(), 1, "{tree}");
+    let (_, tree) = controls(&["--click", "toggle", "--click", "next", "--wait", "900"]);
+    assert!(!tree.contains("leaving") && !tree.contains("\"bye\""), "{tree}");
+    // Coming back while the old one still leaves.
+    let (_, tree) = controls(&["--click", "toggle", "--click", "toggle", "--wait", "900"]);
+    assert_eq!(tree.matches("\"bye\"").count(), 1, "{tree}");
+}
+
+#[test]
+fn several_lines_of_typing() {
+    let (out, tree) = controls(&["--click", "notes", "--type", "a\\nb\\n\\nc"]);
+    assert!(out.contains("notes a|b||c"), "{out}");
+    assert!(tree.contains("\"lines 4\""), "{tree}");
+}
+
 #[test]
 fn text_in_many_languages() {
     let o = Command::new(env!("CARGO_BIN_EXE_rev"))

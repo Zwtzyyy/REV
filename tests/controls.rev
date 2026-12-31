@@ -1,0 +1,47 @@
+# Sliders, dragging, leaving, crossfades and several lines. Driven by tests/view.rs.
+bundle "ramp.png"
+
+fn main() {
+    var volume = 0.5
+    var count = 3
+    var file = "ramp.png"
+    var shown = true
+    var bx = 0.0
+    var drops = 0
+    var menu = false
+    var mx = 0.0
+    var my = 0.0
+    var twice = 0
+    var notes = "one\ntwo"
+    app("Controls", width: 420, height: 500, pad: 10, gap: 8) {
+        slider(mut volume, key: "volume") { on drop { drops += 1 } }
+        slider(mut count, key: "count", min: 0, max: 10, width: 200, fill: 0x334455, color: 0xe8a15a, knob: 20, track: 8)
+        text("vol {volume} count {count} drops {drops} twice {twice}")
+        input(mut notes, key: "notes", lines: 4, hint: "Notes")
+        text("lines {len(split(notes, "\n"))}")
+        stack(height: 60) {
+            column(key: "box", x: bx, width: 60, height: 40, fill: 0x446688) {
+                on drag { bx += drag_x() }
+                on double_click { twice += 1 }
+                on right_click { 
+                    menu = true
+                    mx = app_pointer_x()
+                    my = app_pointer_y()
+                }
+            }
+        }
+        button("toggle") { on click { shown = not shown } }
+        if shown { row(key: "card", height: 30, fill: 0x803030, animate: 300, ease: linear) {
+            leave(opacity: 0, x: 50)
+            text("bye")
+        } }
+        image(file, key: "pic", height: 40, fade: 400)
+        button("next") { on click { file = "tests/ramp.png" } }
+        if menu {
+            column(float: true, x: mx, y: my, width: 90, fill: 0x303030) {
+                button("copy") { on click { menu = false } }
+            }
+        }
+    }
+    print("vol {volume} count {count} drops {drops} twice {twice} box {bx} notes {replace(notes, "\n", "|")}")
+}

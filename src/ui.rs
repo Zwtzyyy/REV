@@ -26,11 +26,12 @@ pub struct Place {
 const ELEMENTS: &[(&str, u64)] = &[
     ("column", 1), ("row", 2), ("stack", 3), ("grid", 4), ("scroll", 5),
     ("text", 6), ("button", 7), ("input", 8), ("canvas", 9), ("space", 10),
-    ("image", 11), ("icon", 12),
+    ("image", 11), ("icon", 12), ("slider", 13),
 ];
-const STYLES: &[(&str, u64)] = &[("hover", 1), ("press", 2), ("focus", 3), ("enter", 4), ("loop", 5)];
+const STYLES: &[(&str, u64)] = &[("hover", 1), ("press", 2), ("focus", 3), ("enter", 4), ("loop", 5), ("leave", 6)];
 const SHAPES: &[(&str, u64, usize)] = &[("line", 0, 4), ("circle", 1, 3), ("triangle", 2, 6)];
-const EVENTS: &[(&str, u64)] = &[("click", 1), ("change", 2), ("submit", 3), ("key", 4)];
+const EVENTS: &[(&str, u64)] = &[("click", 1), ("change", 2), ("submit", 3), ("key", 4),
+    ("drag", 6), ("drop", 7), ("right_click", 8), ("double_click", 9)];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -59,6 +60,8 @@ const LAYOUT: &[(&str, u64, Kind)] = &[
     ("fit", 28, Kind::Word(FIT)), ("art", 29, Kind::Word(ART)), ("cell", 30, Kind::Num),
     // An icon has no columns, so its drawing size shares that slot.
     ("stroke", 31, Kind::Num), ("box", 7, Kind::Num),
+    // The same two slots on a slider, and the first on an image.
+    ("track", 31, Kind::Num), ("knob", 7, Kind::Num), ("fade", 31, Kind::Num),
     ("font", 0, Kind::Text), ("chars", 1, Kind::Text),
 ];
 /// Properties that only change how an element is drawn, so any state may set them.
@@ -78,12 +81,13 @@ fn allowed(element: &str, prop: &str) -> bool {
         "weight" | "spacing" | "italic" => matches!(element, "text" | "button" | "input"),
         "leading" | "underline" => matches!(element, "text" | "button"),
         "stroke" | "box" => element == "icon",
-        "fit" | "art" | "cell" | "chars" => element == "image",
-        "lines" => element == "text",
+        "track" | "knob" => element == "slider",
+        "fit" | "art" | "cell" | "chars" | "fade" => element == "image",
+        "lines" => matches!(element, "text" | "input"),
         "live" => matches!(element, "app" | "canvas"),
-        "disabled" => matches!(element, "button" | "input"),
+        "disabled" => matches!(element, "button" | "input" | "slider"),
         "gap" | "justify" => matches!(element, "app" | "column" | "row" | "stack" | "grid" | "scroll" | "button"),
-        "align" => !matches!(element, "canvas" | "space" | "input" | "button" | "image" | "icon"),
+        "align" => !matches!(element, "canvas" | "space" | "input" | "button" | "image" | "icon" | "slider"),
         "grow" | "max_width" | "opacity" | "x" | "y" | "scale" | "rotate" | "float"
         | "shadow" | "shadow_color" | "delay" => element != "app",
         _ => true,
@@ -202,7 +206,7 @@ impl Parser {
             return None;
         }
         if self.place.element == "style" && (known.is_some() || name == "on") {
-            return Some(self.fail("a `style` only describes a look", "it takes properties and `hover`, `press`, `focus`, `enter` or `loop`"));
+            return Some(self.fail("a `style` only describes a look", "it takes properties and `hover`, `press`, `focus`, `enter`, `leave` or `loop`"));
         }
         if name == "on" && matches!(self.peek(1), Tok::Ident(_)) {
             return Some(self.event());
@@ -296,11 +300,11 @@ impl Parser {
                     label = text(self.positional(&mut args, 1, name, "one label", span)?.remove(0).expr);
                 }
             }
-            "input" => {
-                let a = self.positional(&mut args, 1, name, "a variable, as in `input(mut query)`", span)?.remove(0);
+            "input" | "slider" => {
+                let a = self.positional(&mut args, 1, name, &format!("a variable, as in `{name}(mut value)`"), span)?.remove(0);
                 if !a.is_mut {
-                    let d = crate::diag::Diag::new("E0002", a.expr.span, "an `input` changes its variable")
-                        .help("write `mut` before it, as in `input(mut query)`");
+                    let d = crate::diag::Diag::new("E0002", a.expr.span, format!("`{name}` changes its variable"))
+                        .help(format!("write `mut` before it, as in `{name}(mut value)`"));
                     self.report(d);
                     return Err(Failed);
                 }
@@ -312,16 +316,21 @@ impl Parser {
         }
         let mut take = |want: &str| {
             let i = args.iter().position(|a| a.name.as_ref().is_some_and(|n| n.name == want))?;
-            Some(text(args.remove(i).expr))
+            Some(args.remove(i).expr)
         };
-        let key = take("key").unwrap_or_else(|| empty(span));
+        let key = take("key").map_or_else(|| empty(span), text);
         if name == "input" {
-            label = take("hint").unwrap_or(label);
+            label = take("hint").map_or(label, text);
+        }
+        let mut range = vec![];
+        if name == "slider" {
+            range = [("min", 0), ("max", 1), ("step", 0)].map(|(n, or)| float(take(n).unwrap_or_else(|| int(or, span)))).into();
         }
         let mut out = vec![run("view_begin", vec![int(code, span), int(span.lo as u64, span), key, label], span)];
         self.props(args, name, &[LAYOUT, LOOK], &mut out)?;
         if let Some(target) = bound {
-            let value = call("view_input", vec![target.clone()], target.span);
+            range.insert(0, target.clone());
+            let value = call(if name == "input" { "view_input" } else { "view_slide" }, range, target.span);
             out.push(Stmt { kind: StmtKind::Assign { target, op: None, value }, span });
         }
         if self.is("{") {
@@ -393,12 +402,18 @@ impl Parser {
                 return self.unknown(&ev, "on", names(EVENTS.iter().map(|e| e.0).chain(["tick"])));
             };
             let fits = match name {
-                "click" => !matches!(element, "app" | "" | "input"),
-                "change" | "submit" => element == "input",
+                "click" | "double_click" | "drag" => !matches!(element, "app" | "" | "input" | "slider"),
+                "drop" => !matches!(element, "app" | "" | "input"),
+                "change" => matches!(element, "input" | "slider"),
+                "submit" => element == "input",
                 _ => true,
             };
             if !fits {
-                let help = if name == "click" { "put it inside a `button` or another element" } else { "put it inside an `input`" };
+                let help = match name {
+                    "submit" => "put it inside an `input`",
+                    "change" => "put it inside an `input` or a `slider`",
+                    _ => "put it inside a `button` or another element",
+                };
                 self.report(crate::diag::Diag::new("E0002", ev.span, format!("`on {name}` does not work here")).help(help));
                 return Err(Failed);
             }
@@ -458,7 +473,11 @@ impl Parser {
                     list += if place == "app" { ", `style`, `width`, `height`, `frame`" } else { ", `style`" };
                 }
                 if layout && !matches!(place, "app" | "style") {
-                    list += if place == "input" { ", `key`, `hint`" } else { ", `key`" };
+                    list += match place {
+                        "input" => ", `key`, `hint`",
+                        "slider" => ", `key`, `min`, `max`, `step`",
+                        _ => ", `key`",
+                    };
                 }
                 return self.unknown(&id, place, list);
             };

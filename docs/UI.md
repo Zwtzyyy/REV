@@ -51,7 +51,8 @@ moves things from their old look to the new one by itself.
 | `scroll` | a column that scrolls when it does not fit; fills free space |
 | `text(value)` | any printable value; wraps, or is cut to `lines` |
 | `button(label)` | the label is optional; children are laid out as a row |
-| `input(mut name)` | edits a `str` variable; `hint` shows while it is empty |
+| `input(mut name)` | edits a `str` variable; `hint` shows while it is empty; `lines: 5` makes it five lines high |
+| `slider(mut volume)` | changes an `int` or `float` between `min` (0) and `max` (1), in jumps of `step` |
 | `canvas` | free drawing, see below |
 | `space()` | takes up free space |
 | `image("sky.jpg")` | a bundled file or one on disk; PNG, JPEG and whatever else Windows can open |
@@ -70,12 +71,13 @@ Numbers may be `int` or `float`.
 | Spacing | `gap`, `pad`, `pad_x`, `pad_y` |
 | Position | `align` (across): `start center end stretch`; `justify` (along): `start center end between` |
 | Text | `font`, `size`, `weight` (1 to 999), `color`, `lines`, `spacing` (between letters), `leading` (line height, as a multiple of `size`), `italic`, `underline` |
-| Image | `fit`: `cover contain stretch`; `art`: `none pixel ascii`; `cell`, `chars` |
+| Slider | `track` (thickness), `knob` (size, 0 for none), `fill` (the track), `color` (the filled part and knob) |
+| Image | `fade` (time to blend into another picture); `fit`: `cover contain stretch`; `art`: `none pixel ascii`; `cell`, `chars` |
 | Icon | `size`, `box` (size of the drawing, 24 if left out), `stroke` (line width, 0 to fill the shape) |
 | Look | `fill`, `to` (gradient end), `angle` (0 is left to right, 90 is top to bottom), `radius`, `border`, `border_color`, `shadow`, `shadow_color`, `opacity` |
 | Transform | `x`, `y` (shift without moving neighbours), `scale`, `rotate` (degrees) |
 | Motion | `animate`, `delay`, `ease`: `linear smooth out spring bounce` |
-| Other | `style`, `float`, `drag`, `key`, `disabled` (button, input), `live` (app, canvas) |
+| Other | `style`, `float`, `drag`, `key`, `disabled` (button, input, slider), `live` (app, canvas) |
 
 Colors are `0xRRGGBB` or `0xAARRGGBB`. `none`, or -1 in a variable, means no
 color. `0x00RRGGBB` is the same number as `0xRRGGBB`, so it is solid.
@@ -148,12 +150,19 @@ These go inside an element's block and set look and transform properties:
   over 140 ms unless `animate` says otherwise.
   Inside a button, or anything with `on click`, the parts react together with it.
 - `enter(...)`: where a new element starts from, as in `enter(opacity: 0, y: 20)`.
+- `leave(...)`: where an element goes once it is no longer shown, as in
+  `leave(opacity: 0, x: 40)`. It takes `animate`, or 260 ms. It gives up its place
+  at once, so the others can glide together, and it can no longer be clicked. If
+  what it is in goes too, that one's `leave` counts.
 - `loop(..., time: 900)`: goes there and back for ever. `back: false` starts over
   each time instead, and `ease` sets the pace.
 
 Elements are matched between runs by where they are in the code, then by order.
 In a list that can be filtered or sorted, give each item a `key` so it glides
-with its content. There are no leaving animations yet.
+with its content.
+
+`image(cover, fade: 400)` blends from the old picture to the new one when `cover`
+changes.
 
 If the user has turned animations off in Windows, changes are immediate.
 
@@ -162,7 +171,11 @@ If the user has turned animations off in Windows, changes are immediate.
 | | |
 |---|---|
 | `on click { }` | in any element except `input` and `app` |
-| `on change { }`, `on submit { }` | in an `input`; submit is Enter |
+| `on double_click { }`, `on right_click { }` | the same |
+| `on drag { }` | the pointer moved while held down on an element |
+| `on drop { }` | it was let go after a drag, or a `slider` was |
+| `on change { }` | in an `input` or `slider` |
+| `on submit { }` | in an `input`; Enter, or Ctrl+Enter with several lines |
 | `on key("ctrl+s") { }` | anywhere; not while typing in an `input` |
 | `on tick(1000) { }` | repeats while it is part of the window |
 
@@ -170,6 +183,35 @@ Keys are a letter, digit, `space enter escape left right up down home end
 pageup pagedown delete backspace f1`…`f12`, after any of `ctrl+`, `alt+`,
 `shift+` in that order. Tab moves between buttons and inputs, and Space or
 Enter presses the focused button.
+
+A slider reached with Tab moves with the arrow keys, Home and End.
+
+`drag_x()` and `drag_y()` are how far the pointer moved since the last `on drag`.
+`pointer_x()` and `pointer_y()` are where it is inside the element they are written
+in, and `app_pointer_x()` and `app_pointer_y()` where it is in the window. Moving
+the pointer alone does not run the body again.
+
+```rev
+column(x: left, y: top, width: 80, height: 80, fill: 0x446688) {
+    on drag {
+        left += drag_x()
+        top += drag_y()
+    }
+    on right_click {
+        menu = true
+        menu_x = app_pointer_x()
+        menu_y = app_pointer_y()
+    }
+}
+if menu {
+    # Clicking anywhere else closes it.
+    stack(float: true, width: app_width(), height: app_height()) { on click { menu = false } }
+    column(float: true, x: menu_x, y: menu_y, fill: 0x303030) {
+        leave(opacity: 0)
+        button("Copy") { on click { menu = false } }
+    }
+}
+```
 
 ## Canvas
 
@@ -195,6 +237,7 @@ steps give the same result. This is meant for tests and AI agents.
 rev inspect main.rev --click Add --click Add --wait 300 --shot after.png
 ```
 
+`--right-click`, `--double-click` and `--drag volume=80,0` work the same way.
 `--click` and `--hover` also accept an element's `key`, which helps with icons.
 `OVERFLOWS` marks an element that sticks out of its parent.
 
@@ -234,6 +277,6 @@ combinations wrong, and Nastaliq fonts are not tested.
 
 ## Not there yet
 
-Leaving animations, multiple windows, blur, perspective transforms,
-multi-line input, right click, sliders and dragging things around. Buttons and text are not yet
-visible to screen readers.
+Multiple windows, blur, perspective transforms, vertical sliders, dropping files
+onto a window and right to left layout. Buttons and text are not yet visible to
+screen readers.

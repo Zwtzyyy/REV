@@ -14,3 +14,7 @@ fn main() {
         typed([], n, "") # error: E0305
     }
 }
+
+view level(mut name: str) {
+    slider(mut name) # error: E0107 E0107
+}
