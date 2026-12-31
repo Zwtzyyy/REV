@@ -2,41 +2,86 @@
 
 # REV
 
-REV is a native programming language created by **Zwtzy**. It uses explicit mutation,
-checked integer arithmetic and ownership without lifetime annotations or a
-garbage collector. It compiles through C. The compiler and safety checks
-are experimental.
+REV is a programming language for small, fast desktop apps, created by **Zwtzy**.
+Windows, text, animation and pictures are part of the language. There is no
+browser inside, no UI library to pick and no garbage collector.
 
 ```rev
-fn double(x: int) -> int {
-    return x * 2
-}
-
-test "double" {
-    assert(double(21) == 42)
-}
-
 fn main() {
-    print("Hello from REV", double(21))
+    var n = 0
+    app("Counter", width: 420, height: 260, pad: 24, gap: 16) {
+        text("{n}", size: 48)
+        button("Add", animate: 200) {
+            hover(scale: 1.04)
+            on click { n += 1 }
+        }
+    }
 }
 ```
 
-## Get started on Windows x64
+That is the whole program. It becomes one exe of about 330 KB that needs nothing
+installed. REV is experimental and its apps run on Windows only for now.
 
-Install Rust, Cargo and MinGW-w64 GCC on PATH. From the repository root
-in PowerShell, build the compiler and run a starter project.
+## What is different
+
+**Apps are small.** Peak memory on one Windows 11 PC. *Own* is what the app itself
+uses. *Total* also counts Windows' parts: an empty window already takes about 7 MB.
+
+| | Exe | Own | Total |
+|---|---:|---:|---:|
+| The counter above | 330 KB | 2.0 MB | 9.1 MB |
+| The task list from `rev new --app` | 330 KB | 2.5 MB | 13.7 MB |
+| `examples/motion.rev`, animated, with live 3D | 350 KB | 2.6 MB | 13.7 MB |
+
+A window where nothing moves uses no CPU. Measure your own with
+`bench/view_window.ps1 -Exe app.exe`.
+
+**You can test an app without looking at it.** `rev inspect` runs it with simulated
+time, so a script, a test or an AI agent can use it and always gets the same answer:
+
+```powershell
+rev inspect main.rev --click Add --click Add --shot after.png
+```
+
+```text
+app at 0,0 size 420x260
+  text "2" at 24,24 size 372x64
+  button "Add" at 24,104 size 372x36 scale 1.04 focused
+```
+
+**Mistakes stop, they do not spread.** Overflow, bad indexes and use after a move
+are caught, by the compiler where it can prove them and by a check where it cannot.
+There are no lifetimes to write.
+
+**It is fast anyway.** With those checks on, REV beats the same program in C++ in six
+of the seven benchmarks we count and is 12% slower in the seventh. The C++ is written
+the ordinary way, not tuned by hand. [Code, numbers and what they do not show](docs/PERFORMANCE.md).
+
+## Try it on Windows x64
+
+You need Rust and MinGW-w64 GCC on PATH to build REV itself:
 
 ```powershell
 cargo build --release
-target/release/rev.exe doctor
-target/release/rev.exe new hello
+target/release/rev.exe new hello --app
 target/release/rev.exe run hello/main.rev
 target/release/rev.exe test hello/main.rev
 ```
 
-Run `cargo test --release` for the language suites. Set `REV_CC` to choose
-a compatible C compiler. See [the language tour](examples/tour.rev) for
-ownership, mutation and iteration.
+The first app takes several seconds to build. After that REV reuses its compiled
+drawing engine and builds take about one second.
+
+`python tools/portable.py` packs REV and the parts of GCC it needs into a folder of
+about 95 MB that runs on a PC with nothing installed.
+
+Without `--app`, `rev new` makes a console program. `rev doctor` checks your setup,
+and `cargo test --release` runs REV's own tests. Set `REV_CC` to choose a C compiler.
+[The language tour](examples/tour.rev) shows the rest of the language.
+
+## Not there yet
+
+Apps on Linux and macOS, packages, screen reader support, a language server and a
+debugger. The syntax can still change. Do not trust REV with anything important yet.
 
 ## Language resources
 

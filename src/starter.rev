@@ -1,0 +1,50 @@
+# Run it:    rev run main.rev
+# Test it:   rev test main.rev
+# Try it without a window, and save a picture:
+#   rev inspect main.rev --type "Buy milk" --click Add --shot app.png
+struct Item {
+    name: str
+    done: bool
+}
+
+fn left(tasks: [Item]) -> int {
+    var n = 0
+    for t in tasks { if not t.done { n += 1 } }
+    return n
+}
+
+test "only open tasks count" {
+    assert(left([Item(name: "a", done: true), Item(name: "b", done: false)]) == 1)
+}
+
+view task_row(mut task: Item) {
+    row(height: 44, pad_x: 14, gap: 12, radius: 8, fill: 0x1e1e1e, animate: 180) {
+        enter(opacity: 0, y: -12)
+        hover(fill: 0x282828)
+        on click { task.done = not task.done }
+        var mark = 0x3a3a3a
+        if task.done { mark = 0x7fb685 }
+        column(width: 14, height: 14, radius: 7, fill: mark, animate: 180) { }
+        text(task.name, grow: 1, lines: 1)
+    }
+}
+
+fn main() {
+    var tasks = [Item(name: "Change this app", done: false)]
+    var name = ""
+    app("Tasks", width: 420, height: 520, pad: 20, gap: 12) {
+        text("{left(tasks)} left", size: 28, weight: 600)
+        var add = false
+        row(gap: 8) {
+            input(mut name, key: "name", hint: "New task", grow: 1) { on submit { add = true } }
+            button("Add") { on click { add = true } }
+        }
+        if add and name != "" {
+            tasks.push(Item(name: clone(name), done: false))
+            name = ""
+        }
+        scroll(gap: 8) {
+            for i in 0..len(tasks) { task_row(mut tasks[i]) }
+        }
+    }
+}

@@ -59,7 +59,15 @@ sieve        0.185   0.200   0.93     53.8     72.0       20      231
 strings      0.116   0.271   0.43    144.0    309.6       22      235
 ```
 
+Do not count `fib`. Both programs make the same calls, but GCC happens to notice in
+one of them that most of the calls repeat, and skips them. That is luck, not speed.
+
 Collatz is behind because REV checks every addition for overflow and C++ does not.
+
+These are small programs, written the ordinary way in both languages and built with
+the same GCC. A C++ expert could make most of the C++ ones faster, for example by
+asking for memory in advance or promising that two lists never overlap. What they
+show is what each language gives you without that work.
 
 Two things the compiler does for loops like these: a multiplication and addition
 by constants is checked with one comparison, and a loop that adds up scaled rows
@@ -72,6 +80,14 @@ Run `rev run examples/compute.rev`. The timer excludes device setup and
 OpenCL kernel compilation. The GPU measurement includes dispatch and host
 readback. CPU and GPU must produce identical bytes. On this RTX 5070 a
 1,600 × 1,000 test took 67.95 ms on CPU and 10.91 ms on GPU in one run.
+
+## Build time
+
+The drawing engine is the same for every app, so REV compiles it once and keeps it
+in `%LOCALAPPDATA%\rev\cache`, or in the folder named by `REV_CACHE`. It is compiled
+again when the engine, the options or the C compiler change. On 31 December 2026
+`examples/motion.rev` went from 5.6 to 0.85 seconds. `--checked` and `--native` still
+compile everything together.
 
 ## Windows UI memory budget
 

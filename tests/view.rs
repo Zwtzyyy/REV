@@ -92,10 +92,11 @@ fn styles_floats_pictures_and_icons() {
     assert!(!look(&["--click", "styled", "--click", "inside"]).contains("\"inside\""));
 }
 
+/// Without `--checked`, so this also covers the engine as a file of its own.
 /// Exit code zero also means that redrawing parts matched redrawing everything.
 fn controls(steps: &[&str]) -> (String, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_rev"))
-        .args(["inspect", "--checked"]).arg("tests/controls.rev").args(steps).output().unwrap();
+        .arg("inspect").arg("tests/controls.rev").args(steps).output().unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\r', "");
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     (text(&o.stdout), text(&o.stderr))
@@ -142,6 +143,33 @@ fn several_lines_of_typing() {
     let (out, tree) = controls(&["--click", "notes", "--type", "a\\nb\\n\\nc"]);
     assert!(out.contains("notes a|b||c"), "{out}");
     assert!(tree.contains("\"lines 4\""), "{tree}");
+}
+
+#[test]
+fn starter_app_works() {
+    let dir = std::env::temp_dir().join(format!("rev-starter-{}", std::process::id()));
+    let rev = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_rev")).args(args).output().unwrap();
+    let path = dir.to_str().unwrap();
+    assert!(rev(&["new", path, "--app"]).status.success());
+    let main = dir.join("main.rev");
+    let main = main.to_str().unwrap();
+    assert!(rev(&["test", main]).status.success());
+    let o = rev(&["inspect", main, "--click", "name", "--type", "Buy milk", "--click", "Add", "--click", "Change this app"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let tree = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && tree.contains("text \"1 left\"") && tree.contains("\"Buy milk\"") && !tree.contains("OVERFLOWS"), "{tree}");
+}
+
+#[test]
+fn engine_errors_name_the_program() {
+    let file = std::env::temp_dir().join(format!("rev-bad-{}.rev", std::process::id()));
+    std::fs::write(&file, "fn main() {\n    print(\"first\")\n    var x = 0.5\n    app(\"a\") {\n        slider(mut x, min: 2)\n    }\n}\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_rev")).arg("inspect").arg(&file).output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    let text = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(101), "{text}");
+    assert!(text.contains("panic: a slider needs") && text.contains(".rev:5:"), "{text}");
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("first"));
 }
 
 #[test]

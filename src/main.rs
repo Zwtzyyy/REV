@@ -20,7 +20,7 @@ use std::process::{exit, Command};
 const USAGE: &str = "\
 REV compiler by Zwtzy
 
-  rev new <directory>           create a starter with a runnable test
+  rev new <directory> [--app]    create a small project, or one with a window
   rev doctor                    check host and C toolchain
   rev --version                 print compiler version
 
@@ -68,12 +68,16 @@ fn real_main() -> i32 {
         }
         "new" => {
             let Some(dir) = args.next() else { return fail("expected a new directory name") };
-            if args.next().is_some() { return fail("give one directory name"); }
+            let app = match args.next().as_deref() {
+                None => false,
+                Some("--app") if args.next().is_none() => true,
+                _ => return fail("give one directory name, then `--app` for a program with a window"),
+            };
             if let Err(e) = std::fs::create_dir(&dir) {
                 return fail(format!("cannot create {dir}: {e}"));
             }
             let file = Path::new(&dir).join("main.rev");
-            let starter = "fn double(x: int) -> int {\n    return x * 2\n}\n\ntest \"double\" {\n    assert(double(21) == 42)\n}\n\nfn main() {\n    print(\"Hello from REV\", double(21))\n}\n";
+            let starter = if app { include_str!("starter.rev") } else { "fn double(x: int) -> int {\n    return x * 2\n}\n\ntest \"double\" {\n    assert(double(21) == 42)\n}\n\nfn main() {\n    print(\"Hello from REV\", double(21))\n}\n" };
             if let Err(e) = std::fs::write(&file, starter) {
                 return fail(format!("cannot write {}: {e}", file.display()));
             }
@@ -85,7 +89,7 @@ fn real_main() -> i32 {
             let dir = std::env::temp_dir().join(format!("rev-doctor-{}", std::process::id()));
             if let Err(e) = std::fs::create_dir(&dir) { return fail(e); }
             let exe = dir.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-            let result = compile_c("int main(void){return 0;}", &dir, &exe, false, false, false, false, &[])
+            let result = compile_c("int main(void){return 0;}", "", &dir, &exe, false, false, false, false, &[])
                 .and_then(|_| Command::new(&exe).status().map_err(|e| e.to_string()));
             let _ = std::fs::remove_dir_all(&dir);
             return match result {
@@ -194,6 +198,7 @@ fn real_main() -> i32 {
     }
     let proof = prove::prove(&prog);
     let mut c = codegen::generate(&prog, &src, &proof, target);
+    let mut files = String::new();
     let temp = std::env::temp_dir().join(format!("rev-{}", std::process::id()));
     if c.contains("#define REV_VIEW\n") {
         // Programs read plain font files, so packed ones are unpacked here.
@@ -209,7 +214,8 @@ fn real_main() -> i32 {
                 *path = plain;
             }
         }
-        c = c.replace("/* REV_BUNDLES */", &bundle_c(&bundles));
+        files = bundle_c(&bundles);
+        c = c.replace("/* REV_BUNDLES */", &files);
     }
     if inspect {
         if !c.contains("#define REV_VIEW\n") {
@@ -233,7 +239,7 @@ fn real_main() -> i32 {
         out.unwrap_or_else(|| Path::new(&file).with_extension(match target { "uefi" => "efi", "freestanding" => "o", _ => std::env::consts::EXE_EXTENSION }))
     };
     let built = if target == "host" {
-        compile_c(&c, &temp, &exe, debug, checked, native, windowed, &libs)
+        compile_c(&c, &files, &temp, &exe, debug, checked, native, windowed, &libs)
     } else {
         compile_system(&c, &temp, &exe, target, debug)
     };
@@ -395,7 +401,60 @@ fn bundle_c(list: &[(String, PathBuf)]) -> String {
     format!("{data}static const rvw_file rvw_files[] = {{{table}{{0}}}};\n")
 }
 
-fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, windowed: bool, libs: &[String]) -> Result<(), String> {
+/// The compiled drawing engine, from an earlier build if there is one.
+/// `None` if this C compiler does not exist.
+fn engine_object(cc: &str, code: &str, temp: &Path) -> Result<Option<PathBuf>, String> {
+    use std::hash::{Hash, Hasher};
+    const FLAGS: &[&str] = &["-c", "-O3", "-std=gnu11", "-w", "-ffp-contract=off", "-fno-math-errno", "-fno-asynchronous-unwind-tables",
+        "-fno-ident", "-ffunction-sections", "-fdata-sections"];
+    let version = match Command::new(cc).arg("--version").output() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot run {cc}: {e}")),
+        Ok(o) => o.stdout,
+    };
+    let hash = |salt: u8| {
+        let mut h = std::hash::DefaultHasher::new();
+        (salt, &version, FLAGS, code).hash(&mut h);
+        h.finish()
+    };
+    let name = format!("{:016x}{:016x}.o", hash(0), hash(1));
+    let ready = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("engine")));
+    let cache = std::env::var_os("REV_CACHE").map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rev/cache")));
+    for dir in [&ready, &cache].into_iter().flatten() {
+        if dir.join(&name).is_file() {
+            return Ok(Some(dir.join(name)));
+        }
+    }
+    let (source, object) = (temp.join("engine.c"), temp.join("engine.o"));
+    std::fs::write(&source, code).map_err(|e| format!("cannot write {}: {e}", source.display()))?;
+    let o = Command::new(cc).args(FLAGS).arg(&source).arg("-o").arg(&object).output().map_err(|e| format!("cannot run {cc}: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("the C compiler failed on Rev's own drawing code. This is a bug in Rev.\n{}", String::from_utf8_lossy(&o.stderr)));
+    }
+    // Keeping it only saves time, so nothing here may fail the build.
+    if let Some(dir) = cache {
+        let part = dir.join(format!("{name}.{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        if std::fs::copy(&object, &part).is_err() || std::fs::rename(&part, dir.join(&name)).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        let mut old: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "o"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+        old.sort();
+        for (_, p) in old.iter().rev().skip(12) { let _ = std::fs::remove_file(p); }
+    }
+    Ok(Some(object))
+}
+
+/// The GCC that comes with the portable download, next to `rev` itself.
+fn own_gcc() -> Option<String> {
+    let gcc = std::env::current_exe().ok()?.parent()?.join("toolchain/bin/gcc.exe");
+    gcc.is_file().then(|| gcc.to_string_lossy().into_owned())
+}
+
+fn compile_c(code: &str, files: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, native: bool, windowed: bool, libs: &[String]) -> Result<(), String> {
     let web = code.contains("#define REV_WEBVIEW\n");
     let sdk = std::env::var_os("REV_WEBVIEW2_SDK").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/wv/build/native"));
@@ -403,14 +462,24 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
         return Err("WebView2 SDK missing. Set REV_WEBVIEW2_SDK to its build/native directory.".into());
     }
     let c_file = temp.join("program.c");
-    std::fs::write(&c_file, code).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
+    let parts = if checked || native { None } else { codegen::split(code, files) };
+    let text = parts.as_ref().map_or(code, |p| &p.1);
+    std::fs::write(&c_file, text).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
+    let own = own_gcc();
     let choices = match std::env::var("REV_CC") {
         Ok(cc) => vec![cc],
-        Err(_) => vec!["gcc".into(), "clang".into()],
+        Err(_) => own.iter().cloned().chain(["gcc".into(), "clang".into()]).collect(),
     };
     for cc in &choices {
+        let engine = match &parts {
+            None => None,
+            Some(p) => match engine_object(cc, &p.0, temp)? {
+                Some(o) => Some(o),
+                None => continue,
+            },
+        };
         let mut cmd = Command::new(cc);
-        cmd.arg(&c_file).arg("-o").arg(exe).args(["-std=gnu11", "-w", "-ffp-contract=off", "-fno-math-errno"]);
+        cmd.arg(&c_file).args(&engine).arg("-o").arg(exe).args(["-std=gnu11", "-w", "-ffp-contract=off", "-fno-math-errno"]);
         cmd.args(if debug {
             &["-O0", "-g"][..]
         } else {
@@ -420,7 +489,9 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
             cmd.arg("-Wl,--gc-sections");
         }
         if native && !debug {
-            cmd.args(["-march=native", "-flto"]);
+            cmd.arg("-march=native");
+            // The portable GCC leaves this out, and a single file gains little from it.
+            if own.as_ref() != Some(cc) { cmd.arg("-flto"); }
         }
         if checked {
             cmd.args(["-DREV_CHECKED", "-fsanitize=undefined", "-fsanitize-trap=undefined"]);
@@ -485,7 +556,7 @@ fn compile_c(code: &str, temp: &Path, exe: &Path, debug: bool, checked: bool, na
 fn compile_system(code: &str, temp: &Path, exe: &Path, target: &str, debug: bool) -> Result<(), String> {
     let source = temp.join("system.c");
     std::fs::write(&source, code).map_err(|e| e.to_string())?;
-    let mut cc = Command::new(std::env::var("REV_CC").unwrap_or_else(|_| "gcc".into()));
+    let mut cc = Command::new(std::env::var("REV_CC").ok().or_else(own_gcc).unwrap_or_else(|| "gcc".into()));
     cc.arg(&source).arg("-o").arg(exe).args([
         "-std=gnu11", "-ffreestanding", "-fno-builtin", "-nostdlib", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-mno-red-zone", "-Werror=implicit-function-declaration",

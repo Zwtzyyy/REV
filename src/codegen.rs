@@ -180,7 +180,8 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
         if bodies.contains("rev_view_input(") { defs.push_str("#define REV_TYPES\n"); }
         let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
-        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"))
+        let view = include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"));
+        format!("{ENGINE_START}{view}{ENGINE_END}")
     } else {
         String::new()
     };
@@ -198,6 +199,32 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         g.spawn_wrappers,
         start,
     )
+}
+
+const ENGINE_START: &str = "/* REV_ENGINE */\n";
+const ENGINE_END: &str = "/* REV_ENGINE_END */\n";
+
+/// Takes the drawing engine out of a program's C code, as it is the same for
+/// every app and slow to compile. Gives the engine and the rest as two files.
+/// `files` is the table of bundled files, which belongs to the program.
+pub fn split(code: &str, files: &str) -> Option<(String, String)> {
+    let (before, rest) = code.split_once(ENGINE_START)?;
+    let (engine, after) = rest.split_once(ENGINE_END)?;
+    let flags: String = before.lines().filter(|l| ["#define REV_VIEW", "#define COBJMACROS", "#define REV_TYPES", "#define REV_INSPECT"].contains(l))
+        .map(|l| format!("{l}\n")).collect();
+    let calls: String = engine.lines().filter_map(|l| l.strip_prefix("REV_API ")).filter_map(|l| l.split_once(") {"))
+        .map(|(head, _)| format!("{head});\n")).collect();
+    let engine = format!(
+        "{flags}{RUNTIME}\nstatic const char rev_file[] = \"\";\n\
+         __attribute__((cold, noreturn)) void rev_app_panic(const char *msg, int line, int col);\n\
+         #define rev_panic rev_app_panic\n#undef REV_API\n#define REV_API\n{}",
+        engine.replace(files, "extern const rvw_file rvw_files[];\n"));
+    // Without the engine the program needs none of the Windows headers it uses.
+    let program = format!(
+        "{}\n{calls}void rev_app_panic(const char *msg, int line, int col) {{ rev_panic(msg, line, col); }}\n\
+         typedef struct {{ const char *name; const unsigned char *data, *end; }} rvw_file;\n{}{after}",
+        before.replace("#define REV_VIEW\n", ""), files.replace("static const rvw_file", "const rvw_file"));
+    Some((engine, program))
 }
 
 fn fn_name(f: &Func) -> String {
