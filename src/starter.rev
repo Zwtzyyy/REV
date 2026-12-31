@@ -18,7 +18,7 @@ test "only open tasks count" {
 }
 
 view task_row(mut task: Item) {
-    row(height: 44, pad_x: 14, gap: 12, radius: 8, fill: 0x1e1e1e, animate: 180) {
+    row(height: 44, pad_x: 14, gap: 12, radius: 8, fill: 0x1e1e1e, animate: 180, checked: task.done) {
         enter(opacity: 0, y: -12)
         hover(fill: 0x282828)
         on click { task.done = not task.done }

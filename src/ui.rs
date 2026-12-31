@@ -63,6 +63,8 @@ const LAYOUT: &[(&str, u64, Kind)] = &[
     // The same two slots on a slider, and the first on an image.
     ("track", 31, Kind::Num), ("knob", 7, Kind::Num), ("fade", 31, Kind::Num),
     ("font", 0, Kind::Text), ("chars", 1, Kind::Text),
+    // What a screen reader says.
+    ("label", 2, Kind::Text), ("checked", 99, Kind::Flag),
 ];
 /// Properties that only change how an element is drawn, so any state may set them.
 const LOOK: &[(&str, u64, Kind)] = &[
@@ -105,6 +107,8 @@ fn allowed(element: &str, prop: &str) -> bool {
         "lines" => matches!(element, "text" | "input"),
         "live" => matches!(element, "app" | "canvas"),
         "disabled" => matches!(element, "button" | "input" | "slider"),
+        "label" => !matches!(element, "app" | "space"),
+        "checked" => !matches!(element, "app" | "space" | "scroll" | "text" | "input" | "slider" | "canvas"),
         "gap" | "justify" => matches!(element, "app" | "column" | "row" | "stack" | "grid" | "scroll" | "button"),
         "align" => !matches!(element, "canvas" | "space" | "input" | "button" | "image" | "icon" | "slider"),
         "grow" | "max_width" | "opacity" | "x" | "y" | "scale" | "rotate" | "float"

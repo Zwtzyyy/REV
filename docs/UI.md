@@ -92,6 +92,7 @@ Numbers may be `int` or `float`.
 | Look | `fill`, `to` (gradient end), `angle` (0 is left to right, 90 is top to bottom), `radius`, `border`, `border_color`, `shadow`, `shadow_color`, `opacity` |
 | Transform | `x`, `y` (shift without moving neighbours), `scale`, `rotate` (degrees) |
 | Motion | `animate`, `delay`, `ease`: `linear smooth out spring bounce` |
+| Screen readers | `label`, `checked` (see [below](#screen-readers)) |
 | Other | `style`, `float`, `drag`, `key`, `disabled` (button, input, slider), `live` (app, canvas) |
 
 Colors are `0xRRGGBB` or `0xAARRGGBB`. `none`, or -1 in a variable, means no
@@ -244,6 +245,26 @@ canvas(height: 200, live: true) {
 second. Use it only for drawing that needs it. `app_time()` is in seconds.
 `app_width()` and `app_height()` are the window's size.
 
+## Screen readers
+
+On Windows, Narrator, NVDA and other assistive programs can read and use an app. Text,
+buttons, inputs, sliders, scrolls and anything with `on click` are there without any
+work. A control is called what it says: the text in it, the `hint` of an `input`, or
+the text right before an `input` or `slider`. What only has a picture needs a `label`:
+
+```rev
+button("", label: "Close") { icon("M6 6 18 18M18 6 6 18") }
+image("cat.jpg", label: "A sleeping cat")
+row(checked: done) { on click { done = not done } text("Buy milk") }
+```
+
+`checked` makes something you click a check box. A `label` on a `row` or `column` names
+the group. `rev inspect --click` also takes a label. None of this runs until an
+assistive program asks about the window.
+
+Not covered: a long list made with `rows` only offers the rows near those in view, text
+that changes is not read out by itself, and on Linux there is no support yet.
+
 ## Changing an app while it is open
 
 `rev run --live main.rev` updates the open window each time you save. The app keeps
@@ -273,7 +294,8 @@ rev inspect main.rev --click Add --click Add --wait 300 --shot after.png
 `--scroll songs=400` scrolls the list that something is in. `--pick <folder>` answers
 `pick_folder`. Sound is silent and follows the simulated time.
 `--click` and `--hover` also accept an element's `key`, which helps with icons.
-`OVERFLOWS` marks an element that sticks out of its parent.
+`OVERFLOWS` marks an element that sticks out of its parent, and `UNNAMED` a control
+that a screen reader has no name for.
 
 `--state <file>` starts with the variables in that file and saves them there at the
 end, so that you can go on from where the last `rev inspect` stopped, also after an edit.
@@ -315,5 +337,4 @@ combinations wrong, and Nastaliq fonts are not tested.
 ## Not there yet
 
 Multiple windows, blur, perspective transforms, vertical sliders, dropping files
-onto a window and right to left layout. Buttons and text are not yet visible to
-screen readers.
+onto a window, right to left layout, and screen readers on Linux.

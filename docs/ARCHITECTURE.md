@@ -19,6 +19,7 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `runtime/shape.h` | text: picks fonts, joins and orders letters, breaks lines |
 | `runtime/decode.h` | PNG and JPEG, a row at a time |
 | `runtime/sound.h`, `runtime/tags.h`, `runtime/pick.h` | playing songs, reading their tags and covers, choosing a folder |
+| `runtime/uia.h` | Windows: tells screen readers about the elements, and does what they ask |
 | `runtime/unix.h`, `runtime/x11.h` | Linux: files and fonts, the window. Both libraries are loaded at run time |
 | `runtime/typing.h`, `runtime/emoji.h` | Linux: the typing box, and emoji fonts made of pictures |
 | `src/starter.rev` | the app that `rev new --app` makes |
@@ -84,6 +85,7 @@ that is a Rev bug and the message says so.
 - `tests/live.rs`: real windows that take edits, and damaged saved variables
 - `tests/packages.rs`: packages from git repositories on the same computer
 - `tests/parts.rs`: edits must never give an old result, nor compile too much
+- `tests/reader.rs`: reads and uses a real, off-screen window through UI Automation
 - `tests/run`: must print exactly its `# expect:` lines
 - `tests/panic`: must exit with 101 and the `# panic:` text
 - `tests/fail`: must produce exactly its `# error: CODE @ LINE` list
@@ -110,6 +112,6 @@ See [native APIs](NATIVE.md) and [benchmarks](PERFORMANCE.md).
 ## Next steps
 
 - Extend regression coverage for bounds proofs and profile checked arithmetic.
-- Separate UI state per window and support more layout and accessibility needs.
+- Separate UI state per window and support more layout needs and screen readers on Linux.
 - Generalize the fixed compute kernel with typed buffers and explicit dispatch.
 - Expand the freestanding ABI with platform allocator interfaces. See [OS targets](SYSTEMS.md).

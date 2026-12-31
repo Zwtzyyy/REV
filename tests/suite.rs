@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 fn files(dir: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(dir);
@@ -17,6 +18,9 @@ fn files(dir: &str) -> Vec<PathBuf> {
 /// Runs `rev` in a fresh empty folder, so tests may write files.
 fn rev(args: &[&str], file: &Path, input: &str) -> Output {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // It listens on a fixed port, and several tests run it.
+    static PORT: Mutex<()> = Mutex::new(());
+    let _turn = file.ends_with("net_and_json.rev").then(|| PORT.lock().unwrap_or_else(|e| e.into_inner()));
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("rev-test-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

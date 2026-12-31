@@ -64,7 +64,8 @@ typedef struct rvw_node {
     rvp_mat world;
     rvw_shape *shapes;
     int shape_len, shape_cap;
-    wchar_t *word[2]; /* font, letters for ASCII art */
+    wchar_t *word[3]; /* font, letters for ASCII art, label */
+    int check; /* 1 when it can be checked, 2 when it is */
     int word_set;
     uint64_t type_key, pic_key;
     rvp_pic pic;
@@ -234,7 +235,7 @@ static void rvw_free(rvw_node *n) {
     int left = 0;
     for (int i = 0; i < V.float_len; i++) if (V.floats[i] != n) V.floats[left++] = V.floats[i];
     V.float_len = left;
-    free(n->word[0]); free(n->word[1]);
+    free(n->word[0]); free(n->word[1]); free(n->word[2]);
 #ifdef REV_INSPECT
     free(n->name);
 #endif
@@ -351,7 +352,7 @@ static void rvw_enter(int kind, uint64_t id, wchar_t *text) {
     if (n->shape_len) n->changed = true;
     n->shape_len = 0;
     memset(n->num, 0, sizeof n->num);
-    n->word_set = 0;
+    n->word_set = 0; n->check = 0;
     /* The look of an app that sets nothing: flat greys and the system font. */
     n->num[P_SIZE] = kind == IS_ICON ? 20 : 15;
     n->num[P_WEIGHT] = kind == IS_BUTTON ? 500 : 400;
@@ -610,6 +611,36 @@ static void rvw_wear(float *goal, rvw_look *s) {
 }
 static bool rvw_clicks(rvw_node *n) {
     return (n->kind == IS_BUTTON || n->kind == IS_FIELD || n->kind == IS_SLIDER || (n->want & V_BIT(EV_CLICK))) && !(n->num[P_OFF] > 0);
+}
+/* ---- what it is called, for screen readers and `rev inspect` ---- */
+static const wchar_t *rvw_label(rvw_node *n) { return (n->word_set & 4) && *n->word[2] ? n->word[2] : NULL; }
+/* A control, also while it is disabled. */
+static bool rvw_acts(rvw_node *n) {
+    return n->kind == IS_BUTTON || n->kind == IS_FIELD || n->kind == IS_SLIDER || (n->kind != IS_APP && (n->want & V_BIT(EV_CLICK)));
+}
+static void rvw_name_add(const wchar_t *s, wchar_t *to, size_t cap) {
+    size_t at = wcslen(to);
+    if (at && *s && at + 1 < cap) to[at++] = ' ';
+    while (*s && at + 1 < cap) to[at++] = *s++;
+    to[at] = 0;
+}
+static void rvw_name_in(rvw_node *n, wchar_t *to, size_t cap) {
+    if (rvw_label(n)) { rvw_name_add(rvw_label(n), to, cap); return; }
+    if (n->kind == IS_TEXT || n->kind == IS_BUTTON) rvw_name_add(n->text, to, cap);
+    for (rvw_node *k = n->kid; k; k = k->next) if (!rvw_acts(k)) rvw_name_in(k, to, cap);
+}
+/* Its label, else its own text and that inside it. A field uses its hint, and
+ * without one it and a slider use the text right before them. */
+static __attribute__((unused)) void rvw_name(rvw_node *n, wchar_t *to, size_t cap) {
+    *to = 0;
+    if (!rvw_label(n) && (n->kind == IS_FIELD || n->kind == IS_SLIDER)) {
+        if (n->kind == IS_FIELD) rvw_name_add(n->text, to, cap);
+        rvw_node *was = NULL;
+        for (rvw_node *k = n->up ? n->up->kid : NULL; k && k != n; k = k->next) was = k;
+        if (!*to && was && was->kind == IS_TEXT) rvw_name_add(was->text, to, cap);
+        return;
+    }
+    if (rvw_label(n) || rvw_acts(n) || n->kind == IS_TEXT) rvw_name_in(n, to, cap);
 }
 /* Whether pressing the mouse on it does anything. */
 static bool rvw_grabs(rvw_node *n) {
@@ -1116,6 +1147,9 @@ static void rvw_edit_put(const wchar_t *s) {
     V.sync = false;
     free(w);
 }
+#ifndef REV_INSPECT
+static void rvu_tell(void);
+#endif
 static void rvw_focus(rvw_node *n, bool by_key) {
     if (n) n->changed = true;
     if (V.focus) V.focus->changed = true;
@@ -1137,6 +1171,7 @@ static void rvw_focus(rvw_node *n, bool by_key) {
         ShowWindow(V.edit, SW_HIDE);
         if (GetFocus() == V.edit) SetFocus(V.win);
     }
+    rvu_tell();
 #endif
     rvw_aim();
 }
@@ -1153,13 +1188,8 @@ static rvw_node *rvw_walk(rvw_node *n, rvw_node *from, bool back, rvw_node **pre
     }
     return NULL;
 }
-static void rvw_tab(bool back) {
-    rvw_node *prev = NULL, *n;
-    bool seen = !V.focus;
-    if (!V.root) return;
-    n = rvw_walk(V.root, V.focus, back && V.focus, &prev, &seen);
-    if (!n) { seen = true; prev = NULL; n = rvw_walk(V.root, NULL, false, &prev, &seen); }
-    if (!n) return;
+/* Scrolls to where it can be seen. */
+static void rvw_reveal(rvw_node *n) {
     for (rvw_node *s = n->up; s; s = s->up) if (s->kind == IS_SCROLL) {
         float y = 0;
         for (rvw_node *k = n; k != s; k = k->up) y += k->goal[L_BY];
@@ -1167,6 +1197,15 @@ static void rvw_tab(bool back) {
         if (y + n->goal[L_BH] > s->scroll_goal + s->goal[L_BH]) s->scroll_goal = y + n->goal[L_BH] - s->goal[L_BH];
         s->scroll_goal = fminf(fmaxf(s->scroll_goal, 0), s->inner);
     }
+}
+static void rvw_tab(bool back) {
+    rvw_node *prev = NULL, *n;
+    bool seen = !V.focus;
+    if (!V.root) return;
+    n = rvw_walk(V.root, V.focus, back && V.focus, &prev, &seen);
+    if (!n) { seen = true; prev = NULL; n = rvw_walk(V.root, NULL, false, &prev, &seen); }
+    if (!n) return;
+    rvw_reveal(n);
     rvw_focus(n, true);
 }
 /* ---- sliders and dragging ---- */
@@ -1285,7 +1324,13 @@ static void rvw_key(WPARAM k) {
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (names[i].vk == (int)k) snprintf(base, sizeof base, "%s", names[i].name);
     rvw_key_named(base, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0, GetKeyState(VK_SHIFT) < 0);
 }
+#ifndef REV_INSPECT
+static void rvu_name_typing(void);
+#endif
 static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+#ifndef REV_INSPECT
+    if (msg == WM_GETOBJECT) rvu_name_typing();
+#endif
     if (msg == WM_KEYDOWN && wp == VK_TAB) { rvw_tab(GetKeyState(VK_SHIFT) < 0); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { rvw_focus(NULL, false); return 0; }
     if (msg == WM_KEYDOWN && wp == VK_RETURN && V.focus && (!V.edit_tall || GetKeyState(VK_CONTROL) < 0)) { rvw_push(EV_SUBMIT, V.focus->id, NULL); return 0; }
@@ -1332,6 +1377,9 @@ static LRESULT CALLBACK rvw_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
     return out;
 }
+#ifndef REV_INSPECT
+/* REV_UIA */
+#endif
 #ifdef REV_LIVE
 static void rvl_ask(void);
 #endif
@@ -1341,6 +1389,9 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 #ifdef REV_LIVE
     case WM_APP + 77: rvl_ask(); return 0;
     case WM_APP + 78: fflush(stdout); TerminateProcess(GetCurrentProcess(), 0); return 0;
+#endif
+#ifndef REV_INSPECT
+    case WM_GETOBJECT: if ((LONG)lp == -25) return rvu_asked(wp, lp); break;
 #endif
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -1520,15 +1571,16 @@ static LRESULT CALLBACK rvw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
  * always give the same result. */
 static char *rvw_script;
 static double rvw_rest;
+static bool rvw_labelled(rvw_node *n, const wchar_t *want) { return rvw_label(n) && !wcscmp(rvw_label(n), want); }
 static int rvw_part(rvw_node *n, const wchar_t *want) {
-    if (!wcscmp(n->text, want) || (n->name && !wcscmp(n->name, want))) return 1;
+    if (!wcscmp(n->text, want) || rvw_labelled(n, want) || (n->name && !wcscmp(n->name, want))) return 1;
     for (rvw_node *k = n->kid; k; k = k->next) if (rvw_part(k, want)) return 1;
     return 0;
 }
 static rvw_node *rvw_named(rvw_node *n, const wchar_t *want, bool click) {
     if (n->show[L_OPACITY] <= .01f) return NULL;
     for (rvw_node *k = n->kid; k; k = k->next) { rvw_node *f = rvw_named(k, want, click); if (f) return f; }
-    return (click ? rvw_clicks(n) && rvw_part(n, want) : !wcscmp(n->text, want) || (n->name && !wcscmp(n->name, want))) ? n : NULL;
+    return (click ? rvw_clicks(n) && rvw_part(n, want) : !wcscmp(n->text, want) || rvw_labelled(n, want) || (n->name && !wcscmp(n->name, want))) ? n : NULL;
 }
 static void rvw_print(rvw_node *n, int deep, float x, float y) {
     static const char *kinds[] = {"app", "column", "row", "stack", "grid", "scroll", "text", "button", "input", "canvas", "space", "image", "icon", "slider"};
@@ -1538,6 +1590,8 @@ static void rvw_print(rvw_node *n, int deep, float x, float y) {
     if (*n->text && n->kind && n->kind != IS_ICON) { rev_str u = rvw_utf8(n->text); fprintf(stderr, " \"%.*s\"", (int)rev_str_len(u), rev_str_ptr(&u)); rev_drop_str(&u); }
     if (n->value && *n->value) { rev_str u = rvw_utf8(n->value); fprintf(stderr, " = \"%.*s\"", (int)rev_str_len(u), rev_str_ptr(&u)); rev_drop_str(&u); }
     if (n->kind == IS_SLIDER) fprintf(stderr, " = %g", n->at);
+    if (rvw_label(n)) { rev_str u = rvw_utf8(rvw_label(n)); fprintf(stderr, " label \"%.*s\"", (int)rev_str_len(u), rev_str_ptr(&u)); rev_drop_str(&u); }
+    if (n->check) fprintf(stderr, n->check == 2 ? " checked" : " unchecked");
     fprintf(stderr, " at %.0f,%.0f size %.0fx%.0f", x, y, w, h);
     if (s[L_OPACITY] < .995f) fprintf(stderr, " opacity %.2f", s[L_OPACITY]);
     if (fabsf(s[L_SCALE] - 1) > .005f) fprintf(stderr, " scale %.2f", s[L_SCALE]);
@@ -1549,6 +1603,7 @@ static void rvw_print(rvw_node *n, int deep, float x, float y) {
     rvw_node *up = n->up;
     if (up && up->kind != IS_SCROLL && !(n->num[P_FLOAT] > 0) && (s[L_BX] < -.5f || s[L_BY] < -.5f || s[L_BX] + w > up->show[L_BW] + .5f || s[L_BY] + h > up->show[L_BH] + .5f))
         fprintf(stderr, " OVERFLOWS");
+    if (rvw_acts(n)) { wchar_t name[16]; rvw_name(n, name, 16); if (!*name) fprintf(stderr, " UNNAMED"); }
     fprintf(stderr, "\n");
     for (rvw_node *k = n->kid; k; k = k->next) rvw_print(k, deep + 1, x, y - n->scroll);
     for (rvw_node *k = n->ghosts; k; k = k->next) rvw_print(k, deep + 1, x, y - n->scroll);
@@ -1698,6 +1753,9 @@ REV_API void rev_view_shut(int line, int col) {
     rvt_end();
     rvp_end();
 #else
+#ifndef REV_INSPECT
+    rvu_shut();
+#endif
     if (V.edit) DestroyWindow(V.edit);
     HWND w = V.win;
     V.win = NULL;
@@ -1810,6 +1868,7 @@ static void rvw_begin_run(void) {
 }
 REV_API bool rev_view_frame(int line, int col) {
     if (!V.open) rev_panic("the app is closed", line, col);
+    V.top = NULL;
     if (V.started) {
         if (!V.dirty) rvw_sweep();
         if (V.dirty) {
@@ -1827,6 +1886,9 @@ REV_API bool rev_view_frame(int line, int col) {
         rvw_hover();
         rvw_paint();
 #ifndef REV_INSPECT
+#ifdef _WIN32
+        rvu_tell();
+#endif
         if (!V.shown) {
             V.shown = true;
 #ifdef REV_LIVE
@@ -2010,7 +2072,8 @@ REV_API void rev_view_color(int64_t p, int64_t c, int line, int col) {
 }
 REV_API void rev_view_flag(int64_t p, bool on, int line, int col) {
     rvw_node *n = rvw_here(line, col);
-    if (p == P_BACK) n->loop_back = on;
+    if (p == 99) n->check = 1 + on;
+    else if (p == P_BACK) n->loop_back = on;
     else n->num[p] = on;
     if (p == P_LIVE && on) V.live = true;
 }

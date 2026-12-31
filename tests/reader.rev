@@ -1,0 +1,30 @@
+fn main() {
+    var name = "Zoë"
+    var volume = 40
+    var on = false
+    var clicks = 0
+    app("Reader test", width: 420, height: 420) {
+        text("Hello")
+        button("Add") { on click { clicks += 1 } }
+        button("", label: "Close it") { icon("M4 12h16") }
+        button("Loud", checked: on) { on click { on = not on } }
+        button("Gone", disabled: true)
+        row {
+            text("Volume")
+            slider(mut volume, min: 0, max: 100)
+        }
+        input(mut name, hint: "Your name")
+        column {
+            text("Song")
+            text("Artist")
+            button("Like") { on click { clicks += 10 } }
+            on click { clicks += 100 }
+        }
+        scroll(height: 80) {
+            for i in 0..20 { text("row {i}") }
+        }
+        text("clicks {clicks} {name} {volume}")
+        button("")
+    }
+    print("{clicks} {name} {volume} {on}")
+}

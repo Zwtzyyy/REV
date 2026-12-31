@@ -266,6 +266,7 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h"),
             if cfg!(windows) { "" } else { include_str!("../runtime/emoji.h") }].concat();
         include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_UNIX */", if cfg!(windows) { "" } else { include_str!("../runtime/unix.h") })
+            .replace("/* REV_UIA */", if cfg!(windows) { include_str!("../runtime/uia.h") } else { "" })
             .replace("/* REV_X11 */", &if cfg!(windows) { String::new() } else { include_str!("../runtime/x11.h").replace("/* REV_TYPING */", include_str!("../runtime/typing.h")) })
             .replace("/* REV_LIVE_IMPL */", if live { include_str!("../runtime/live.h") } else { "" }).replace("/* REV_PICTURE */", &[TAGS, include_str!("../runtime/picture.h")].concat())
     } else {
