@@ -134,13 +134,26 @@ Precedence, loosest first:
   zero panics, as does the smallest signed value divided by -1 (its remainder
   is 0).
 - Shifts panic if the amount is negative or at least the bit width.
-- `+` joins strings; `==` and `!=` compare them by content.
+- `+` joins strings; `==`, `!=`, `<`, `<=`, `>` and `>=` compare them by content.
+  Order goes by character number, so `"Z" < "a"`.
+- `if cond { a } else { b }` is a value anywhere a value is needed, with one value of
+  the same type on each side. Only that side is evaluated. `else if` works too. Put
+  it in parentheses to use an operator on it.
 - `and` / `or` evaluate the right side only when needed.
 - `x.f(y)` means `f(x, y)`.
 
 **Evaluation order** is defined. Operands and arguments are evaluated left to
 right. Borrows (section 6) are taken after all of them have been evaluated, so
 `xs.push(xs[0])` is fine. In `a = b` and `a += b`, `b` is evaluated first.
+
+```
+let label = if count == 1 { "song" } else { "{count} songs" }
+songs.sort(by: [artist, -year, title])
+```
+
+`sort(mut list)` orders numbers, `bool` and `str`. A list of structs is sorted
+`by` one field or several, the most important first. `-` puts the largest first, and
+`at.x` is a field of a field. Items that are equal keep their order.
 
 Built in: `print(...)`, `len(x)`, `push(mut list, v)`, `pop(mut list)`,
 `remove(mut list, index)`, `clone(x)`, `assert(cond)`, `sqrt(x)`, and the library
@@ -225,7 +238,7 @@ UTF-8 on every system.
 | `split(s, separator)`, `lines(s)` | `[str]` |
 | `join(list, separator)` | `str` |
 | `trim(s)`, `replace(s, old, new)` | `str` |
-| `lower(s)`, `upper(s)` | `str`; changes only a-z and A-Z |
+| `lower(s)`, `upper(s)` | `str`; letters of every alphabet that change one to one, so not `ß` |
 | `slice(s, from, to)` | `str`; byte positions, panics if out of range or inside a character |
 | `strip_prefix(s, prefix)` | `Option[str]` |
 | `contains`, `starts_with`, `ends_with` | `bool` |

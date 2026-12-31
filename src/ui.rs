@@ -141,6 +141,19 @@ fn empty(span: Span) -> Expr {
 fn group(body: Block, span: Span) -> StmtKind {
     StmtKind::If { cond: expr(ExprKind::Bool(true), span), then: body, els: vec![] }
 }
+/// Changes the name at each end of `if ... { center } else { none }` to a value.
+/// Gives back the first end that is not one of the known names.
+fn named(e: &mut Expr, value: &dyn Fn(&str) -> Option<ExprKind>) -> Option<Span> {
+    if let ExprKind::If(_, a, b) = &mut e.kind {
+        let first = named(a, value);
+        let second = named(b, value);
+        return first.or(second);
+    }
+    let ExprKind::Name(n) = &e.kind else { return Some(e.span) };
+    let Some(v) = value(n) else { return Some(e.span) };
+    e.kind = v;
+    None
+}
 fn names(list: impl Iterator<Item = &'static str>) -> String {
     list.map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
 }
@@ -510,7 +523,7 @@ impl Parser {
             };
             out.push(run(&format!("style_{style}"), vec![], a.expr.span));
         }
-        for a in args {
+        for mut a in args {
             let id = a.name.unwrap();
             let Some(&(name, code, kind)) = tables.iter().flat_map(|t| t.iter()).find(|p| p.0 == id.name && fits(p.0)) else {
                 let mut list = names(tables.iter().flat_map(|t| t.iter()).map(|p| p.0).filter(|n| fits(n)));
@@ -538,23 +551,18 @@ impl Parser {
                 Kind::Num => run("view_num", vec![code, float(a.expr)], span),
                 Kind::Color => {
                     // 0x00ffffff is the same number as 0xffffff, so clear needs its own name.
-                    let clear = matches!(&a.expr.kind, ExprKind::Name(n) if n == "none");
-                    let value = if clear { expr(ExprKind::Unary(UnOp::Neg, Box::new(int(1, span))), span) } else { a.expr };
-                    run("view_color", vec![code, value], span)
+                    named(&mut a.expr, &|n| (n == "none").then(|| ExprKind::Unary(UnOp::Neg, Box::new(int(1, span)))));
+                    run("view_color", vec![code, a.expr], span)
                 }
                 Kind::Text => run("view_word", vec![code, text(a.expr)], span),
                 Kind::Flag => run("view_flag", vec![code, a.expr], span),
                 Kind::Word(words) => {
-                    let found = match &a.expr.kind {
-                        ExprKind::Name(w) => words.iter().find(|x| x.0 == w),
-                        _ => None,
-                    };
-                    let Some(w) = found else {
+                    if let Some(at) = named(&mut a.expr, &|n| words.iter().find(|w| w.0 == n).map(|w| ExprKind::Int(w.1))) {
                         let list = names(words.iter().map(|w| w.0));
-                        self.report(crate::diag::Diag::new("E0002", span, format!("`{name}` must be one of {list}")));
+                        self.report(crate::diag::Diag::new("E0002", at, format!("`{name}` must be one of {list}")));
                         return Err(Failed);
-                    };
-                    run("view_num", vec![code, float(int(w.1, span))], span)
+                    }
+                    run("view_num", vec![code, float(a.expr)], span)
                 }
             });
         }

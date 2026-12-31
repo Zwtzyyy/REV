@@ -1,0 +1,16 @@
+fn both(c: bool) {
+    let s = "a{1}"
+    let t = if c { s } else { "b" }
+    print(s, t)  # error: E0301
+}
+fn borrowed(c: bool, s: str) -> str {
+    return if c { s } else { "b" }  # error: E0302
+}
+fn fine(c: bool) -> str {
+    let s = "a{1}"
+    return if c { s } else { s }
+}
+fn main() {
+    both(true)
+    print(borrowed(true, "x"), fine(true))
+}

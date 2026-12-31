@@ -1,0 +1,14 @@
+struct S { a: int, b: [int] }
+fn main() {
+    let a = if true { 1 } else { "x" }  # error: E0107
+    let b = if 1 { 1 } else { 2 }  # error: E0107
+    let c = if true { none } else { none }  # error: E0111
+    var xs = [S(a: 1, b: [])]
+    xs.sort()  # error: E0109
+    xs.sort(by: nope)  # error: E0104
+    xs.sort(by: b)  # error: E0107
+    xs.sort(by: 1 + 2)  # error: E0107
+    [1].sort(by: a)  # error: E0109
+    let ys = [S(a: 1, b: [])]
+    ys.sort(by: a)  # error: E0304
+}

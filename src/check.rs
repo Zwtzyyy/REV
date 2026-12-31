@@ -137,8 +137,21 @@ fn is_flexible(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
         ast::ExprKind::Unary(_, e) => is_flexible(e),
-        ast::ExprKind::Binary(_, a, b) => is_flexible(a) && is_flexible(b),
+        ast::ExprKind::Binary(_, a, b) | ast::ExprKind::If(_, a, b) => is_flexible(a) && is_flexible(b),
         _ => false,
+    }
+}
+
+/// Whether the other side of an `if` has to say what type this is.
+fn is_vague(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Name(n) => n == "none",
+        ast::ExprKind::List(items) => items.is_empty(),
+        ast::ExprKind::Call { name, type_args, args, .. } => {
+            matches!(name.name.as_str(), "ok" | "error") || (name.name == "Map" && type_args.is_empty() && args.is_empty())
+        }
+        ast::ExprKind::If(_, a, b) => is_vague(a) && is_vague(b),
+        _ => is_flexible(e),
     }
 }
 
@@ -149,7 +162,7 @@ fn literal_type(a: &ast::Expr, b: &ast::Expr, want: Option<&Ty>) -> Option<Ty> {
         match &e.kind {
             ast::ExprKind::Float(_) => true,
             ast::ExprKind::Unary(_, e) => has_float(e),
-            ast::ExprKind::Binary(_, a, b) => has_float(a) || has_float(b),
+            ast::ExprKind::Binary(_, a, b) | ast::ExprKind::If(_, a, b) => has_float(a) || has_float(b),
             _ => false,
         }
     }
@@ -883,7 +896,8 @@ impl Checker {
                 num || plain || matches!(l, Ty::Bool | Ty::Str)
             }
             BinOp::Add => num || *l == Ty::Str,
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Sub | BinOp::Mul | BinOp::Div => num,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => num || *l == Ty::Str,
+            BinOp::Sub | BinOp::Mul | BinOp::Div => num,
             BinOp::Shl | BinOp::Shr => int && matches!(r, Ty::Int(_)),
             BinOp::And | BinOp::Or => *l == Ty::Bool,
             _ => int,
@@ -1086,6 +1100,27 @@ impl Checker {
                     }
                 }
             }
+            ast::ExprKind::If(cond, a, b) => {
+                let cond = self.expect(cond, &Ty::Bool);
+                let (a, b) = if want.is_none() && is_vague(a) && !is_vague(b) {
+                    let b = self.value(b, None);
+                    let ty = b.ty.clone();
+                    (self.expect(a, &ty), b)
+                } else {
+                    let first = if is_flexible(a) && is_flexible(b) { literal_type(a, b, want) } else { want.cloned() };
+                    let a = self.value(a, first.as_ref());
+                    if a.ty == Ty::Error && is_vague(b) {
+                        return self.bad(span);
+                    }
+                    let ty = a.ty.clone();
+                    (a, self.expect(b, &ty))
+                };
+                if a.ty == Ty::Error || b.ty == Ty::Error {
+                    return self.bad(span);
+                }
+                let ty = a.ty.clone();
+                done(ExprKind::If(Box::new(cond), Box::new(a), Box::new(b)), ty)
+            }
             ast::ExprKind::Call { name, type_args, args, method } => self.call(name, type_args, args, *method, span, want),
             ast::ExprKind::Spawn { name, type_args, args } => self.spawn_call(name, type_args, args, span),
         }
@@ -1203,6 +1238,10 @@ impl Checker {
         if self.generic_structs.contains_key(&name.name) {
             return self.generic_struct_literal(name, type_args, args, span);
         }
+        let own_sort = self.func_names.contains_key("sort") || self.generic_funcs.contains_key("sort");
+        if name.name == "sort" && !own_sort && args.len() == 2 && args[1].name.as_ref().is_some_and(|n| n.name == "by") {
+            return self.sort_by(args, method, span);
+        }
         for a in args {
             if let Some(n) = &a.name {
                 self.err(Diag::new("E0112", n.span, "only struct fields are given by name"));
@@ -1295,6 +1334,64 @@ impl Checker {
         d.help = suggest(&name.name, known.chain(self.struct_names.keys().map(|s| s.as_str())).chain(BUILTINS.iter().copied()).chain(NATIVES.iter().map(|n| n.name)));
         self.err(d);
         self.bad(span)
+    }
+
+    /// `songs.sort(by: [artist, -year])`: fields of the struct in the list, `-` for largest first.
+    fn sort_by(&mut self, args: &[ast::Arg], method: bool, span: Span) -> Expr {
+        fn path<'a>(e: &'a ast::Expr, out: &mut Vec<(&'a str, Span)>) -> bool {
+            match &e.kind {
+                ast::ExprKind::Name(n) => out.push((n, e.span)),
+                ast::ExprKind::Field(b, n) if path(b, out) => out.push((&n.name, n.span)),
+                _ => return false,
+            }
+            true
+        }
+        let list = self.value(&args[0].expr, None);
+        let item = match &list.ty {
+            Ty::Error => return self.bad(span),
+            Ty::List(t) => (**t).clone(),
+            _ => Ty::Error,
+        };
+        if !matches!(item, Ty::Struct(s) if self.structs[s].variants.is_empty()) {
+            self.err(Diag::new("E0109", span, format!("`by` needs a list of structs, not {}", self.show(&list.ty))));
+            return self.bad(span);
+        }
+        let given = match &args[1].expr.kind {
+            ast::ExprKind::List(items) if !items.is_empty() => &items[..],
+            _ => std::slice::from_ref(&args[1].expr),
+        };
+        let mut keys = vec![];
+        for e in given {
+            let (e, down) = match &e.kind {
+                ast::ExprKind::Unary(UnOp::Neg, e) => (&**e, true),
+                _ => (e, false),
+            };
+            let mut names = vec![];
+            if !path(e, &mut names) {
+                let d = Diag::new("E0107", e.span, "`by` takes the names of fields");
+                self.err(d.help("as in `songs.sort(by: title)` or `songs.sort(by: [artist, -year])`"));
+                return self.bad(span);
+            }
+            let (mut ty, mut steps) = (item.clone(), vec![]);
+            for (name, at) in names {
+                let fields = if let Ty::Struct(s) = &ty { self.structs[*s].fields.clone() } else { vec![] };
+                let Some(i) = fields.iter().position(|f| f.0 == name) else {
+                    let mut d = Diag::new("E0104", at, format!("{} has no field `{name}`", self.show(&ty)));
+                    d.help = suggest(name, fields.iter().map(|f| f.0.as_str()));
+                    self.err(d);
+                    return self.bad(span);
+                };
+                steps.push(i);
+                ty = fields[i].1.clone();
+            }
+            if !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Str) {
+                self.err(Diag::new("E0107", e.span, format!("cannot sort by {}", self.show(&ty))).help("sort by a number, a `bool` or a `str`"));
+                return self.bad(span);
+            }
+            keys.push((steps, down));
+        }
+        let list = self.finish_arg(&args[0], list, "list", Access::Mut, method);
+        Expr { kind: ExprKind::Op(Op::SortBy(keys), vec![list]), ty: Ty::Nothing, span }
     }
 
     fn count(&mut self, name: &ast::Ident, got: usize, want: usize) -> bool {
@@ -1660,6 +1757,11 @@ impl Checker {
             ("sort", Ty::List(t)) if matches!(**t, Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Bool) => {
                 let a = self.finish_arg(&args[0], first, "list", Access::Mut, method);
                 op(Op::Sort, vec![a], Ty::Nothing)
+            }
+            ("sort", Ty::List(t)) if matches!(**t, Ty::Struct(_)) => {
+                let d = Diag::new("E0109", span, format!("`sort` does not know how to order {}", self.show(t)));
+                self.err(d.help("say which field to sort by, as in `songs.sort(by: title)`"));
+                self.bad(span)
             }
             ("reserve", Ty::List(_)) => {
                 let list = self.finish_arg(&args[0], first, "list", Access::Mut, method);

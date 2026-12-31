@@ -261,3 +261,19 @@ fn editors_get_words_and_errors() {
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(text.contains("nope") && text.contains("\"line\":2"), "{text}");
 }
+
+#[test]
+fn properties_take_an_if() {
+    let file = std::env::temp_dir().join(format!("rev-if-{}.rev", std::process::id()));
+    std::fs::write(&file, "fn main() {\n    var on = false\n    app(\"a\", width: 300, height: 120) {\n        column(width: 200, height: 40, fill: if on { 0xff0000 } else { none }, align: if on { end } else { start }) {\n            text(\"hi\", width: if on { 20 } else { 14.5 })\n        }\n        button(\"Flip\") { on click { on = not on } }\n    }\n}\n").unwrap();
+    let run = |steps: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_rev")).arg("inspect").arg(&file).args(steps).output().unwrap();
+        String::from_utf8_lossy(&o.stderr).replace('\r', "")
+    };
+    let (off, on) = (run(&[]), run(&["--click", "Flip"]));
+    std::fs::write(&file, "fn main() {\n    app(\"a\") {\n        column(align: if true { end } else { middle }) { }\n    }\n}\n").unwrap();
+    let wrong = run(&[]);
+    let _ = std::fs::remove_file(&file);
+    assert!(off.contains("text \"hi\" at 0,0") && on.contains("text \"hi\" at 180,0"), "{off}{on}");
+    assert!(wrong.contains("`align` must be one of") && wrong.contains(".rev:3:46"), "{wrong}");
+}

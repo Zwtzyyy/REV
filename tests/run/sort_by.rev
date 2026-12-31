@@ -1,0 +1,58 @@
+# Sorting structs by their fields.
+struct Place { x: float, row: int }
+struct Song { title: str, artist: str, year: int, at: Place, liked: bool }
+
+fn song(title: str, artist: str, year: int) -> Song {
+    return Song(title: clone(title), artist: clone(artist), year: year, at: Place(x: float(year) / 3, row: -year), liked: year % 2 == 0)
+}
+fn show(songs: [Song]) {
+    var out: [str] = []
+    for s in songs { out.push(clone(s.title)) }
+    print(join(out, " "))
+}
+struct Num { n: int, was: int }
+
+fn main() {
+    var songs = [song("d", "Bo", 1990), song("a", "Al", 2001), song("c", "Bo", 2001), song("b", "Al", 1975)]
+    songs.sort(by: title)
+    show(songs)
+    songs.sort(by: [artist, -year])
+    show(songs)
+    sort(mut songs, by: at.row)
+    show(songs)
+    songs.sort(by: [liked, -at.x, -title])
+    show(songs)
+    # Keys that begin the same, are negative or are empty.
+    var odd = [song("x", "Same start b", -3), song("y", "Same start a", 7), song("z", "", 0), song("w", "Same sta", -9)]
+    odd.sort(by: artist)
+    show(odd)
+    odd.sort(by: -artist)
+    show(odd)
+    odd.sort(by: year)
+    show(odd)
+    odd.sort(by: -year)
+    show(odd)
+    odd.sort(by: at.x)
+    show(odd)
+    # Many items: in order, and equal ones stay as they were.
+    for size in [0, 1, 11, 12, 13, 25, 1000, 4097] {
+        var nums: [Num] = []
+        for i in 0..size { nums.push(Num(n: random(0, 50), was: i)) }
+        nums.sort(by: -n)
+        assert(len(nums) == size)
+        for i in 1..size {
+            assert(nums[i - 1].n > nums[i].n or (nums[i - 1].n == nums[i].n and nums[i - 1].was < nums[i].was))
+        }
+    }
+    print("sorted")
+}
+# expect: a b c d
+# expect: a b c d
+# expect: a c d b
+# expect: c a b d
+# expect: z w y x
+# expect: x y w z
+# expect: w x z y
+# expect: y z x w
+# expect: w x z y
+# expect: sorted

@@ -168,6 +168,8 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// Short-circuiting `and` (true) or `or` (false).
     Logic(bool, Box<Expr>, Box<Expr>),
+    /// Only one of the two values is evaluated.
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     /// `value?`: leaves the function on `none` or `error`.
     Try(Box<Expr>),
     /// Everything that takes operands. All share one evaluation rule.
@@ -219,6 +221,8 @@ pub enum Op {
     Clear,
     Reserve,
     Sort,
+    /// Keys in order of importance: the fields that lead to each, and whether the largest comes first.
+    SortBy(Vec<(Vec<usize>, bool)>),
     Reverse,
     Clone,
     Assert,

@@ -520,7 +520,41 @@ impl Parser {
     }
 
     pub(crate) fn expr(&mut self) -> Res<Expr> {
+        if self.is("if") {
+            return self.nested(|p| p.if_value());
+        }
         self.nested(|p| p.binary(0))
+    }
+
+    /// `if cond { a } else { b }` as a value.
+    fn if_value(&mut self) -> Res<Expr> {
+        let start = self.span();
+        self.bump();
+        let cond = self.expr()?;
+        let then = self.one_value()?;
+        self.skip_lines();
+        if !self.eat("else") {
+            return self.fail("an `if` that gives a value needs an `else`", "write `if ready { 1 } else { 0 }`");
+        }
+        let other = if self.is("if") { self.nested(|p| p.if_value())? } else { self.one_value()? };
+        Ok(Expr { kind: ExprKind::If(Box::new(cond), Box::new(then), Box::new(other)), span: start.to(self.prev()) })
+    }
+
+    fn one_value(&mut self) -> Res<Expr> {
+        self.expect("{", "before the value")?;
+        self.skip_lines();
+        let e = self.expr()?;
+        self.skip_lines();
+        if !self.eat("}") {
+            return self.fail("each side of an `if` that gives a value holds one value", "to do more, set a `var` in an ordinary `if`");
+        }
+        Ok(e)
+    }
+
+    fn skip_lines(&mut self) {
+        while self.tok() == &Tok::Newline {
+            self.bump();
+        }
     }
 
     fn binary(&mut self, min: u8) -> Res<Expr> {

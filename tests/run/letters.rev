@@ -1,0 +1,13 @@
+# Upper and lower case in many alphabets.
+fn main() {
+    print(lower("ÀÉÎ ŁÓDŹ ЖУК ΑΒΓ Ⱥ İß 夜 𐐀 A1z"))
+    print(upper("àéî łódź жук αβγ ⱥ ß 夜 𐐨 a1Z"))
+    print(lower("ДОРОГА Домой") == "дорога домой", lower("") == "", lower("ABC[`{{") == "abc[`{{")
+    print("a" < "b", "ab" < "a", "b{1}" >= "b1", "Z" > "a")
+    print(len(lower("ȺȺȺȺ")), upper(lower("ŻÓŁĆ")) == "ŻÓŁĆ")
+}
+# expect: àéî łódź жук αβγ ⱥ İß 夜 𐐨 a1z
+# expect: ÀÉÎ ŁÓDŹ ЖУК ΑΒΓ Ⱥ ß 夜 𐐀 A1Z
+# expect: true true true
+# expect: true false true false
+# expect: 12 true

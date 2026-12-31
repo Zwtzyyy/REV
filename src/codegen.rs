@@ -189,7 +189,7 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         let firmware = if target == "uefi" { include_str!("../runtime/uefi.h") } else { "" };
         let bodies: String = bodies.into_iter().map(|b| b.2).collect();
         return Err(format!("{core}\n{firmware}\n{}{heads}\n{bodies}\nvoid rev_entry(void) {{ {}(); }}\n",
-                       g.out, fn_name(main)));
+                       g.out + &g.spawn_wrappers, fn_name(main)));
     }
     let start = match main.ret {
         Ty::Nothing => format!("{}();", fn_name(main)),
@@ -1056,6 +1056,16 @@ impl<'a> Gen<'a> {
                 line!(self, "{r} = {b};\n}}");
                 r
             }
+            ExprKind::If(c, a, b) => {
+                let c = self.value(c);
+                let (t, r) = (self.ty(&e.ty), self.fresh());
+                line!(self, "{t} {r};\nif ({c}) {{");
+                let a = self.full_value(a);
+                line!(self, "{r} = {a};\n}} else {{");
+                let b = self.full_value(b);
+                line!(self, "{r} = {b};\n}}");
+                r
+            }
             ExprKind::Try(inner) => {
                 let v = self.value(inner);
                 let result = matches!(inner.ty, Ty::Result(_));
@@ -1444,6 +1454,73 @@ impl<'a> Gen<'a> {
                 line!(self, "sort_{n}(&{});", v[0]);
                 String::new()
             }
+            Op::SortBy(keys) => {
+                let Ty::List(item) = arg_ty.unwrap() else { unreachable!() };
+                let t = self.ty(item);
+                let id = format!("rev_by_{}_{}", fn_name(self.f), self.fresh());
+                let (mut less, mut early) = (String::new(), String::new());
+                for (steps, down) in keys {
+                    let (mut at, mut ty) = (String::new(), &**item);
+                    for &i in steps {
+                        let Ty::Struct(s) = ty else { unreachable!() };
+                        let f = &self.p.structs[*s].fields[i];
+                        at += &format!("{}f_{}", if at.is_empty() { "->" } else { "." }, f.0);
+                        ty = &f.1;
+                    }
+                    if less.is_empty() {
+                        // The start of the first key as a number that sorts the same way.
+                        early = match ty {
+                            Ty::Str => format!("rev_str_early(a{at})"),
+                            Ty::Int(t) if t.signed => format!("(uint64_t)(int64_t)a{at} ^ UINT64_C(1) << 63"),
+                            Ty::Int(_) | Ty::Bool => format!("(uint64_t)a{at}"),
+                            _ => "0".into(),
+                        };
+                        if *down && early != "0" { early = format!("~({early})"); }
+                    }
+                    let (a, b) = if *down { ("b", "a") } else { ("a", "b") };
+                    less += &if *ty == Ty::Str {
+                        format!("    if ((c = rev_str_cmp({a}{at}, {b}{at}))) return c < 0;\n")
+                    } else {
+                        format!("    if ({a}{at} < {b}{at}) return true;\n    if ({b}{at} < {a}{at}) return false;\n")
+                    };
+                }
+                // Sorts pointers, so that large items are only moved once. Equal ones keep their order.
+                self.spawn_wrappers += &format!(
+                    "typedef struct {{ uint64_t early; const {t} *at; }} {id}_item;\n\
+                     static inline bool {id}_less({id}_item x, {id}_item y) {{\n\
+                         if (x.early != y.early) return x.early < y.early;\n\
+                         const {t} *a = x.at, *b = y.at;\n    int c = 0; (void)c;\n{less}    return false;\n\
+                     }}\n\
+                     static __attribute__((noinline)) void {id}({t} *v, int64_t n) {{\n\
+                         if (n < 2) return;\n\
+                         {id}_item *p = ({id}_item *)rev_alloc(n, 2 * sizeof(*p)), *from = p, *to = p + n;\n\
+                         for (int64_t i = 0; i < n; i++) {{ const {t} *a = v + i; p[i].early = {early}; p[i].at = a; }}\n\
+                         for (int64_t s = 0; s < n; s += 12) {{\n\
+                             int64_t end = n - s < 12 ? n : s + 12;\n\
+                             for (int64_t i = s + 1; i < end; i++) {{\n\
+                                 {id}_item k = p[i]; int64_t j = i;\n\
+                                 while (j > s && {id}_less(k, p[j - 1])) {{ p[j] = p[j - 1]; j--; }}\n\
+                                 p[j] = k;\n\
+                             }}\n\
+                         }}\n\
+                         for (int64_t w = 12; w < n; w *= 2) {{\n\
+                             for (int64_t s = 0; s < n; s += 2 * w) {{\n\
+                                 int64_t mid = n - s < w ? n : s + w, end = n - mid < w ? n : mid + w, i = s, j = mid, o = s;\n\
+                                 while (i < mid && j < end) to[o++] = {id}_less(from[j], from[i]) ? from[j++] : from[i++];\n\
+                                 while (i < mid) to[o++] = from[i++];\n\
+                                 while (j < end) to[o++] = from[j++];\n\
+                             }}\n\
+                             {id}_item *x = from; from = to; to = x;\n\
+                         }}\n\
+                         {t} *r = ({t} *)rev_alloc(n, sizeof({t}));\n\
+                         for (int64_t i = 0; i < n; i++) r[i] = *from[i].at;\n\
+                         memcpy(v, r, (size_t)n * sizeof({t}));\n\
+                         rev_free(r, n, sizeof({t}));\n\
+                         rev_free(p, n, 2 * sizeof(*p));\n\
+                     }}\n");
+                line!(self, "{id}({0}.ptr, {0}.len);", v[0]);
+                String::new()
+            }
             Op::Reserve => {
                 let n = self.ty(arg_ty.unwrap());
                 line!(self, "if ({} > 0) reserve_{n}(&{}, {}.len + {});", v[1], v[0], v[0], v[1]);
@@ -1591,6 +1668,7 @@ impl<'a> Gen<'a> {
             return match op {
                 BinOp::Eq => self.save(&result, &format!("rev_str_eq({a}, {b})")),
                 BinOp::Ne => self.save(&result, &format!("!rev_str_eq({a}, {b})")),
+                _ if op.is_compare() => self.save(&result, &format!("rev_str_cmp({a}, {b}) {} 0", op.text())),
                 _ => {
                     let r = self.save(&result, "{0}");
                     line!(self, "rev_put_str(&{r}, {a});\nrev_put_str(&{r}, {b});");
@@ -1963,6 +2041,7 @@ fn collect_pure_loop_mods(stmts: &[Stmt], modified: &mut HashSet<LocalId>) -> bo
             ExprKind::Field(b, _) => expr_ok(b, modified),
             ExprKind::Index(b, i) => expr_ok(b, modified) && expr_ok(i, modified),
             ExprKind::Logic(_, a, b) => expr_ok(a, modified) && expr_ok(b, modified),
+            ExprKind::If(c, a, b) => expr_ok(c, modified) && expr_ok(a, modified) && expr_ok(b, modified),
             ExprKind::Try(_) => false,
             ExprKind::Op(op, args) => {
                 if matches!(op, Op::Print(_) | Op::Native(_) | Op::Call(_) | Op::Assert | Op::Push | Op::Pop | Op::Remove) {

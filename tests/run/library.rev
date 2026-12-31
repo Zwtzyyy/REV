@@ -22,7 +22,7 @@ fn main() -> Result {
     print(show("a\nb\r\n\nc\n".lines()), show("".lines()), show("x".lines()))
     # expect: 4:a|b||c 0: 1:x
     print("[" + "  hi \t\n".trim() + "]", "[" + " ".trim() + "]", "MiX".lower(), "MiX é".upper())
-    # expect: [hi] [] mix MIX é
+    # expect: [hi] [] mix MIX É
     print("aaa".replace("a", "bb"), "abc".replace("", "x"), "aaa".replace("aa", ""), "".replace("a", "b") == "")
     # expect: bbbbbb abc a true
     print("hello".contains("ell"), "hello".contains(""), "a".contains("ab"), "hello".starts_with("he"), "lo".ends_with("hello"), "hello".ends_with("lo"))

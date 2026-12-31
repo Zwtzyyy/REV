@@ -1,0 +1,64 @@
+# `if` as a value.
+struct Item { name: str, size: int }
+
+fn sign(n: int) -> str {
+    return if n < 0 { "below" } else if n == 0 { "zero" } else { "above" }
+}
+fn loud(n: int) -> int {
+    print("ran", n)
+    return n
+}
+fn pick(first: bool, own a: str, own b: str) -> str {
+    return if first { a } else { b }
+}
+fn half(n: int) -> Option[int] {
+    return if n % 2 == 0 { some(n / 2) } else { none }
+}
+fn quarter(n: int) -> Option[int] {
+    let q = if n > 100 { half(n)? } else { half(half(n)?)? }
+    return some(q)
+}
+fn at(xs: [int], i: int) -> int {
+    return if i >= 0 and i < len(xs) { xs[i] } else { -1 }
+}
+
+fn main() {
+    print(sign(-4), sign(0), sign(9))
+    let n = if true { loud(1) } else { loud(2) }
+    let x: float = if n == 1 { 2 } else { 3 }
+    let y = if n == 2 { 1 } else { 2.5 }
+    print(n, x, y)
+    print(pick(true, "a{n}", "b{n}"), pick(false, "a{n}", "b{n}"))
+    let words = if n == 5 { [] } else { ["one", "two"] }
+    print(len(words), "so {if len(words) == 1 { "one" } else { "{len(words)} many" }}")
+    let item = Item(
+        name: if n > 0 {
+            "wide {n}"
+        } else {
+            "small"
+        },
+        size: (if n > 0 { 10 } else { 20 }) + 1,
+    )
+    print(item.name, item.size)
+    print(quarter(12).get_or(-1), quarter(6).get_or(-1), quarter(102).get_or(-1))
+    let list = [4, 5, 6]
+    var sum = 0
+    for i in -2..5 { sum += at(list, i) }
+    print(sum)
+    var text = ""
+    for i in 0..4 { text += if i % 2 == 0 { "{i}" } else { "-" } }
+    print(text)
+    var last = if text == "0-2-" { some("yes {text}") } else { none }
+    last = if n > 5 { none } else { last }
+    print(last.get_or("gone"))
+}
+# expect: below zero above
+# expect: ran 1
+# expect: 1 2.0 2.5
+# expect: a1 b1
+# expect: 2 so 2 many
+# expect: wide 1 11
+# expect: 3 -1 51
+# expect: 11
+# expect: 0-2-
+# expect: yes 0-2-

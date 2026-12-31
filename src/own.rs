@@ -270,6 +270,15 @@ impl Owner<'_> {
                 let ran = std::mem::take(&mut self.st);
                 self.st = ran.join(skipped);
             }
+            ExprKind::If(c, a, b) => {
+                self.value(c);
+                let before = self.st.clone();
+                self.value(a);
+                let then = std::mem::replace(&mut self.st, before);
+                self.value(b);
+                let other = std::mem::take(&mut self.st);
+                self.st = then.join(other);
+            }
             // Leaving early frees everything, so no state needs merging.
             ExprKind::Try(e) => self.value(e),
             ExprKind::Op(_, args) => self.operands(args),

@@ -308,6 +308,9 @@ fn collect_mods(stmts: &[Stmt], state_before: &State, f: &Func) -> LoopMods {
                 walk_expr(b, all, pushed, list_other, other_int_mod);
                 walk_expr(i, all, pushed, list_other, other_int_mod);
             }
+            ExprKind::If(c, a, b) => {
+                for e in [c, a, b] { walk_expr(e, all, pushed, list_other, other_int_mod); }
+            }
             ExprKind::Logic(_, a, b) => {
                 walk_expr(a, all, pushed, list_other, other_int_mod);
                 walk_expr(b, all, pushed, list_other, other_int_mod);
@@ -859,6 +862,15 @@ impl<'a> Prover<'a> {
                 self.expr(b, &mut rhs_s);
                 *state = state.join(&rhs_s, self.f);
                 Interval::EMPTY
+            }
+            ExprKind::If(c, a, b) => {
+                self.expr(c, state);
+                let (mut then_s, mut els_s) = (state.clone(), state.clone());
+                self.refine_cond(c, true, &mut then_s);
+                self.refine_cond(c, false, &mut els_s);
+                let iv = self.expr(a, &mut then_s).join(self.expr(b, &mut els_s));
+                *state = then_s.join(&els_s, self.f);
+                if iv.is_empty() { Interval::from_ty(&e.ty) } else { iv }
             }
             ExprKind::Try(inner) => {
                 self.expr(inner, state);
