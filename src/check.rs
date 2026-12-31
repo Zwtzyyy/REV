@@ -11,6 +11,10 @@ pub const BUILTINS: &[&str] = &[
     "some", "none", "ok", "error", "get_or",
 ];
 pub const MAP_OPS: &[&str] = &["set", "get", "has", "del", "keys"];
+/// Names that no program may define.
+pub fn is_built_in(name: &str) -> bool {
+    BUILTINS.contains(&name) || GENERIC.contains(&name) || TYPES.iter().any(|t| t.0 == name)
+}
 /// Types with something inside, which need brackets.
 const GENERIC: &[&str] = &["Option", "Result", "Map", "Task"];
 const TYPES: &[(&str, Ty)] = &[
@@ -206,9 +210,7 @@ impl Checker {
         let mut d = Diag::new("E0102", id.span, format!("the name `{}` is already taken", id.name));
         if let Some(s) = first {
             d = d.note(s, "first defined here");
-        } else if BUILTINS.contains(&id.name.as_str()) || GENERIC.contains(&id.name.as_str())
-            || TYPES.iter().any(|t| t.0 == id.name)
-        {
+        } else if is_built_in(id.name.rsplit('.').next().unwrap()) {
             d = d.help("this name is built into Rev; pick another");
         } else {
             return false;

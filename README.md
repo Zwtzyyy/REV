@@ -86,8 +86,8 @@ and `cargo test --release` runs REV's own tests. Set `REV_CC` to choose a C comp
 
 ## Not there yet
 
-Apps on Linux and macOS, screen reader support, a debugger, a language server for
-editors other than VS Code, and separate names for each package. The syntax can still change. Do not trust REV with anything important yet.
+Apps on Linux and macOS, screen reader support, a debugger, and a language
+server for editors other than VS Code. The syntax can still change. Do not trust REV with anything important yet.
 
 ## Language resources
 

@@ -28,6 +28,7 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `src/codegen.rs` | Typed tree to C, including where values are freed |
 | `src/parts.rs` | Compiles only what an edit changed, for `run`, `test` and `inspect` |
 | `src/live.rs`, `runtime/live.h` | `rev run --live`: swaps in the new program and passes on its variables |
+| `src/names.rs` | Gives every package names of its own, before they are looked up |
 | `src/packages.rs` | `rev add`: fetches packages with git and finds them for `import` |
 | `src/builtins.rs` | Table of library functions written in C |
 | `runtime/rev_rt.h` | Small runtime included in each program |

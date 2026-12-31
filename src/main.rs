@@ -7,8 +7,9 @@ mod codegen;
 mod diag;
 mod font;
 mod hir;
-mod live;
 mod lexer;
+mod live;
+mod names;
 mod own;
 mod packages;
 mod parser;
@@ -309,8 +310,9 @@ fn quick(prog: &hir::Program, src: &Source, proof: &prove::ProgramProof, bundles
 fn analyse(src: &mut Source, test_mode: bool, bundles: &mut Vec<(String, PathBuf)>) -> Result<hir::Program, Vec<Diag>> {
     let mut seen = std::collections::HashSet::new();
     let name = src.name.clone();
-    let mut tree = parse_file(Path::new(&name), src, 0, &mut seen, bundles)?;
-    let _ = &mut tree.imports;
+    let mut all = vec![names::Package::default()];
+    parse_file(Path::new(&name), src, 0, &mut seen, bundles, &mut all, 0)?;
+    let mut tree = names::merge(all)?;
     if test_mode {
         let tests = std::mem::take(&mut tree.tests);
         tree.funcs.retain(|f| f.name.name != "main");
@@ -379,12 +381,14 @@ fn parse_file(
     path: &Path,
     src: &mut Source,
     start: usize,
-    seen: &mut std::collections::HashSet<PathBuf>,
+    seen: &mut std::collections::HashSet<(usize, PathBuf)>,
     bundles: &mut Vec<(String, PathBuf)>,
-) -> Result<ast::Program, Vec<Diag>> {
+    all: &mut Vec<names::Package>,
+    me: usize,
+) -> Result<(), Vec<Diag>> {
     if let Ok(canon) = std::fs::canonicalize(path) {
-        if !seen.insert(canon) {
-            return Ok(ast::Program::default());
+        if !seen.insert((me, canon)) {
+            return Ok(());
         }
     }
     let (mut toks, mut lex_errors) = lexer::lex(&src.text[start..]);
@@ -407,12 +411,27 @@ fn parse_file(
             .map_err(|e| vec![Diag::new("E0002", span, format!("cannot bundle `{name}`: {e}"))])?;
     }
     let imports = std::mem::take(&mut tree.imports);
+    let own = &mut all[me].tree;
+    own.structs.extend(tree.structs);
+    own.enums.extend(tree.enums);
+    own.funcs.extend(tree.funcs);
+    own.tests.extend(tree.tests);
     for (rel, span) in imports {
-        let mut target = base.join(&rel);
+        let (mut target, mut to) = (base.join(&rel), me);
         if target.extension().is_none() {
             target.set_extension("rev");
             if !target.is_file() {
-                if let Some(p) = packages::find(base, &rel) { target = p; }
+                if let Some(p) = packages::find(base, &rel) {
+                    let home = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).unwrap_or_default();
+                    to = all.iter().position(|a| a.home == home && !a.name.is_empty()).unwrap_or_else(|| {
+                        // Only code names a package, so there a `-` is written as `_`.
+                        let mut name = rel.replace('-', "_");
+                        while all.iter().any(|a| a.name == name) { name.push('_'); }
+                        all.push(names::Package { name, home, ..Default::default() });
+                        all.len() - 1
+                    });
+                    target = p;
+                }
             }
         }
         let text = std::fs::read_to_string(&target).map_err(|e| {
@@ -420,13 +439,10 @@ fn parse_file(
             vec![d.help("a package comes with `rev add user/repo`, and `rev add` alone fetches those in rev.packages")]
         })?;
         let start = src.add(target.to_string_lossy().replace('\\', "/"), &text);
-        let child = parse_file(&target, src, start, seen, bundles)?;
-        tree.structs.extend(child.structs);
-        tree.enums.extend(child.enums);
-        tree.funcs.extend(child.funcs);
-        tree.tests.extend(child.tests);
+        if to != me && !all[me].uses.contains(&to) { all[me].uses.push(to); }
+        parse_file(&target, src, start, seen, bundles, all, to)?;
     }
-    Ok(tree)
+    Ok(())
 }
 
 /// Collects a file, or every file of a folder, under the name the program uses.
@@ -439,8 +455,11 @@ fn add_bundle(name: &str, path: &Path, out: &mut Vec<(String, PathBuf)>) -> std:
         }
     } else {
         std::fs::File::open(path)?;
-        if !out.iter().any(|b| b.0 == name) {
-            out.push((name.into(), std::path::absolute(path)?));
+        let path = std::path::absolute(path)?;
+        match out.iter().find(|b| b.0 == name) {
+            None => out.push((name.into(), path)),
+            Some(b) if std::fs::canonicalize(&b.1)? == std::fs::canonicalize(&path)? || std::fs::read(&b.1)? == std::fs::read(&path)? => {}
+            Some(b) => return Err(std::io::Error::other(format!("{} already has that name, from another package or file", b.1.display()))),
         }
     }
     Ok(())

@@ -185,7 +185,9 @@ pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apa
         if !f.is_extern {
             heads += &format!("{};\n", g.signature(f));
         } else {
-            heads += &format!("{};\n", g.extern_signature(f));
+            // Two packages may use the same C function.
+            let head = format!("{};\n", g.extern_signature(f));
+            if !heads.contains(&head) { heads += &head; }
         }
     }
     let main = &p.funcs[p.main];
@@ -296,7 +298,12 @@ pub fn split(code: &str, files: &str) -> Option<(String, String)> {
 }
 
 fn fn_name(f: &Func) -> String {
-    if f.is_extern { f.name.clone() } else { format!("rv_{}", f.name) }
+    if f.is_extern { f.name.rsplit('.').next().unwrap().into() } else { format!("rv_{}", c_name(&f.name)) }
+}
+
+/// `greet.word` as part of a C name. No name in a program starts with a digit.
+fn c_name(n: &str) -> String {
+    if n.contains('.') { format!("0{}", n.replace('.', "_0_")) } else { n.into() }
 }
 
 pub fn c_string(s: &str) -> String {
@@ -346,7 +353,7 @@ impl<'a> Gen<'a> {
             Ty::Option(t) => format!("O_{}", self.ty_name(t)),
             Ty::Result(t) => format!("R_{}", self.ty_name(t)),
             Ty::Task(t) => format!("T_{}", self.ty_name(t)),
-            Ty::Struct(i) => format!("rs_{}", self.p.structs[*i].name),
+            Ty::Struct(i) => format!("rs_{}", c_name(&self.p.structs[*i].name)),
             Ty::Nothing => "void".into(),
             Ty::Error => unreachable!("errors stop compilation before codegen"),
         }
@@ -833,7 +840,7 @@ impl<'a> Gen<'a> {
         }
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
         let ret = if f.ret == Ty::Str { "const char *".into() } else { self.ty(&f.ret) };
-        format!("extern {ret} {}({params})", f.name)
+        format!("extern {ret} {}({params})", fn_name(f))
     }
 
     fn func(&mut self, f: &'a Func) {

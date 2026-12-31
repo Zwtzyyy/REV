@@ -252,6 +252,14 @@ packages it needs. An https address or a folder with a git repository works too,
 file of that name next to it wins. The name is that of the repository, without a
 leading `rev-`.
 
+Each package keeps its names to itself, so two of them can define the same one. In a
+program that imports `greet`, `greet.word()`, `greet.Item` and `style: greet.pill`
+always mean those of the package. `word()` works as well if nothing else has that
+name: your own names come first, then what is built in, then those of packages. If two
+packages have it, REV asks which one you mean. In code a `-` in the name of a package
+is written as `_`. Files imported by path are part of the same program or package and
+share their names. `rev test` runs only your own tests.
+
 `rev.packages` lists the exact commit of each. Keep it with your code: `rev add` alone
 fetches those same versions on another computer. To publish a package, push a git
 repository with a `lib.rev`. Adding a package runs nothing, but your program
@@ -268,8 +276,7 @@ Other processes on the same machine can still connect.
 
 - Unbounded recursion ends in an operating-system stack overflow. The guard page
   stops it, but there is no Rev error message.
-- Imports merge definitions, also those of packages, so two packages that define the
-  same name cannot be used together yet. Closures remain incomplete.
+- Closures remain incomplete.
 - `Result` errors are plain text only.
 - Hosted programs require a C library. [OS targets](SYSTEMS.md) use a reduced subset.
 

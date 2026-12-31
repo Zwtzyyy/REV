@@ -354,7 +354,8 @@ impl Parser {
             self.expect("]", "after the list's element type")?;
             return Ok(Type::List(Box::new(inner)));
         }
-        let name = self.ident("a type")?;
+        let mut name = self.ident("a type")?;
+        self.of_package(&mut name)?;
         if self.eat("[") {
             let mut args = vec![];
             while !self.is("]") {
@@ -367,6 +368,16 @@ impl Parser {
             return Ok(Type::Of(name, args));
         }
         Ok(Type::Name(name))
+    }
+
+    /// `greet.Item` where only a type or a function can be. See names.rs.
+    fn of_package(&mut self, name: &mut Ident) -> Res<()> {
+        if self.eat(".") {
+            let inner = self.ident("a name from the package after `.`")?;
+            name.name = format!("{}.{}", name.name, inner.name);
+            name.span = name.span.to(inner.span);
+        }
+        Ok(())
     }
 
     pub(crate) fn block(&mut self) -> Res<Block> {
@@ -714,7 +725,8 @@ impl Parser {
             }
             Tok::Sym("spawn") => {
                 self.bump();
-                let name = self.ident("a function name after `spawn`")?;
+                let mut name = self.ident("a function name after `spawn`")?;
+                self.of_package(&mut name)?;
                 let type_args = if self.is("[") { self.try_type_args()? } else { vec![] };
                 let mut args = vec![];
                 self.args(&mut args)?;

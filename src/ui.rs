@@ -516,12 +516,18 @@ impl Parser {
         // A style comes first, whatever the order, so the element's own properties win.
         if let Some(i) = args.iter().position(|a| layout && a.name.as_ref().is_some_and(|n| n.name == "style")) {
             let a = args.remove(i);
-            let ExprKind::Name(style) = &a.expr.kind else {
+            let style = match &a.expr.kind {
+                ExprKind::Name(s) => Some(format!("style_{s}")),
+                // From a package.
+                ExprKind::Field(b, s) => if let ExprKind::Name(p) = &b.kind { Some(format!("{p}.style_{}", s.name)) } else { None },
+                _ => None,
+            };
+            let Some(style) = style else {
                 self.report(crate::diag::Diag::new("E0002", a.expr.span, "`style` takes the name of a style")
                     .help("define one with `style pill(radius: 20)` outside any function"));
                 return Err(Failed);
             };
-            out.push(run(&format!("style_{style}"), vec![], a.expr.span));
+            out.push(run(&style, vec![], a.expr.span));
         }
         for mut a in args {
             let id = a.name.unwrap();

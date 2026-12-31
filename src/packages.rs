@@ -19,7 +19,8 @@ struct Entry {
 /// `packages/name` in this folder or one around it.
 pub fn find(base: &Path, name: &str) -> Option<PathBuf> {
     if !good_name(name) { return None; }
-    let base = std::path::absolute(base).ok()?;
+    // The folder of plain `main.rev` is written as nothing.
+    let base = std::path::absolute(if base.as_os_str().is_empty() { Path::new(".") } else { base }).ok()?;
     base.ancestors().map(|d| d.join("packages").join(name)).find(|d| d.is_dir()).map(|d| {
         let own = d.join(format!("{name}.rev"));
         if own.is_file() { own } else { d.join("lib.rev") }
