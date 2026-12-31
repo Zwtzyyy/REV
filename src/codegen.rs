@@ -48,6 +48,8 @@ struct Gen<'a> {
     /// The last checked `x * c`, if nothing was written after it.
     scaled: Option<Scaled>,
     unsafe_depth: usize,
+    /// Lines count from the start of their function (see parts.rs).
+    apart: bool,
     uses_net: bool,
     uses_ui: bool,
     surface: bool,
@@ -91,7 +93,43 @@ enum Prepared {
     Index(Box<Prepared>, String, Span, Span, Option<usize>),
 }
 
+/// The C code of a program, in pieces.
+pub struct Code {
+    pub defs: String,
+    pub runtime: String,
+    pub images: &'static str,
+    pub view: String,
+    pub compute: &'static str,
+    pub files: String,
+    pub types: String,
+    pub heads: String,
+    pub spawn: String,
+    /// Name, first line and C code of every function.
+    pub bodies: Vec<(String, usize, String)>,
+    pub start: String,
+    pub main: String,
+}
+
+impl Code {
+    fn text(&self) -> String {
+        let Code { defs, runtime, images, view, compute, files, types, heads, spawn, start, .. } = self;
+        let view = if view.is_empty() { String::new() } else { format!("{ENGINE_START}{view}{ENGINE_END}") };
+        let bodies: String = self.bodies.iter().map(|b| b.2.as_str()).collect();
+        format!(
+            "{defs}{runtime}\n{images}\n{view}\n{compute}\nstatic const char *const rev_files[] = {{{files}}};\n{types}{heads}\n{spawn}\n{bodies}\n\
+             int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {start}\n    return rev_finish();\n}}\n")
+    }
+}
+
 pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -> String {
+    match pieces(p, src, proof, target, false) {
+        Ok(code) => code.text(),
+        Err(text) => text,
+    }
+}
+
+/// `Err` holds the finished code of an OS target.
+pub fn pieces(p: &Program, src: &Source, proof: &ProgramProof, target: &str, apart: bool) -> Result<Code, String> {
     let mut g = Gen {
         p,
         src,
@@ -110,6 +148,7 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         alias: HashMap::new(),
         scaled: None,
         unsafe_depth: 0,
+        apart,
         uses_net: false,
         uses_ui: false,
         surface: false,
@@ -120,11 +159,15 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
         uses_images: false,
         spawn_wrappers: String::new(),
     };
+    let mut bodies = vec![];
     for (idx, f) in p.funcs.iter().enumerate() {
         g.fp = &proof.funcs[idx];
+        if apart { g.next = 0; }
         g.func(f);
+        if !f.is_extern {
+            bodies.push((fn_name(f), g.line_of(f.at), std::mem::take(&mut g.out)));
+        }
     }
-    let bodies = std::mem::take(&mut g.out);
     g.types();
     let mut heads = String::new();
     for f in &p.funcs {
@@ -138,8 +181,9 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
     if target != "host" {
         let core = include_str!("../runtime/freestanding.h");
         let firmware = if target == "uefi" { include_str!("../runtime/uefi.h") } else { "" };
-        return format!("{core}\n{firmware}\n{}{heads}\n{bodies}\nvoid rev_entry(void) {{ {}(); }}\n",
-                       g.out, fn_name(main));
+        let bodies: String = bodies.into_iter().map(|b| b.2).collect();
+        return Err(format!("{core}\n{firmware}\n{}{heads}\n{bodies}\nvoid rev_entry(void) {{ {}(); }}\n",
+                       g.out, fn_name(main)));
     }
     let start = match main.ret {
         Ty::Nothing => format!("{}();", fn_name(main)),
@@ -166,9 +210,9 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
             defs.push_str("#define REV_SURFACE\n");
             desktop = desktop.replace("/* REV_SURFACE_IMPL */", include_str!("../runtime/surface.h"));
         }
-        std::borrow::Cow::Owned(RUNTIME.replace("/* REV_DESKTOP */", &desktop))
+        RUNTIME.replace("/* REV_DESKTOP */", &desktop)
     } else {
-        std::borrow::Cow::Borrowed(RUNTIME)
+        RUNTIME.to_owned()
     };
     let images = if g.uses_images {
         defs.push_str("#define REV_IMAGES\n#define COBJMACROS\n");
@@ -178,10 +222,9 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
     };
     let view = if g.uses_view {
         defs.push_str("#define REV_VIEW\n#define COBJMACROS\n");
-        if bodies.contains("rev_view_input(") { defs.push_str("#define REV_TYPES\n"); }
+        if bodies.iter().any(|b| b.2.contains("rev_view_input(")) { defs.push_str("#define REV_TYPES\n"); }
         let engine = [include_str!("../runtime/paint.h"), include_str!("../runtime/font.h"), include_str!("../runtime/shape.h"), include_str!("../runtime/decode.h")].concat();
-        let view = include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"));
-        format!("{ENGINE_START}{view}{ENGINE_END}")
+        include_str!("../runtime/view.h").replace("/* REV_PAINT */", &engine).replace("/* REV_PICTURE */", include_str!("../runtime/picture.h"))
     } else {
         String::new()
     };
@@ -191,18 +234,26 @@ pub fn generate(p: &Program, src: &Source, proof: &ProgramProof, target: &str) -
     } else {
         ""
     };
-    format!(
-        "{defs}{runtime}\n{images}\n{view}\n{compute}\nstatic const char rev_file[] = {};\n{}{heads}\n{}\n{bodies}\n\
-         int main(int argc, char **argv) {{\n    rev_start(argc, argv);\n    {}\n    return rev_finish();\n}}\n",
-        c_string(&src.name),
-        g.out,
-        g.spawn_wrappers,
-        start,
-    )
+    Ok(Code {
+        defs, runtime, images, view, compute, heads, bodies, start,
+        files: src.file_names().take(2048).map(c_string).collect::<Vec<_>>().join(", "),
+        types: g.out,
+        spawn: g.spawn_wrappers,
+        main: fn_name(main),
+    })
 }
 
 const ENGINE_START: &str = "/* REV_ENGINE */\n";
 const ENGINE_END: &str = "/* REV_ENGINE_END */\n";
+
+/// Panics go to the file that has `main`, which knows the names of the source files.
+pub const HOOK: &str = "__attribute__((cold, noreturn)) void rev_app_panic(const char *msg, int line, int col);\n#define rev_panic rev_app_panic\n";
+pub const NO_FILES: &str = "static const char *const rev_files[] = {\"\"};\n";
+pub const OTHER_FILES: &str = "extern const rvw_file rvw_files[];\n";
+
+pub fn engine_file(flags: &str, view: &str) -> String {
+    format!("{flags}{}\n{NO_FILES}#undef REV_API\n#define REV_API\n{view}", RUNTIME.replace("/* REV_PANIC_HOOK */", HOOK))
+}
 
 /// Takes the drawing engine out of a program's C code, as it is the same for
 /// every app and slow to compile. Gives the engine and the rest as two files.
@@ -214,11 +265,7 @@ pub fn split(code: &str, files: &str) -> Option<(String, String)> {
         .map(|l| format!("{l}\n")).collect();
     let calls: String = engine.lines().filter_map(|l| l.strip_prefix("REV_API ")).filter_map(|l| l.split_once(") {"))
         .map(|(head, _)| format!("{head});\n")).collect();
-    let engine = format!(
-        "{flags}{RUNTIME}\nstatic const char rev_file[] = \"\";\n\
-         __attribute__((cold, noreturn)) void rev_app_panic(const char *msg, int line, int col);\n\
-         #define rev_panic rev_app_panic\n#undef REV_API\n#define REV_API\n{}",
-        engine.replace(files, "extern const rvw_file rvw_files[];\n"));
+    let engine = engine_file(&flags, &engine.replace(files, OTHER_FILES));
     // Without the engine the program needs none of the Windows headers it uses.
     let program = format!(
         "{}\n{calls}void rev_app_panic(const char *msg, int line, int col) {{ rev_panic(msg, line, col); }}\n\
@@ -953,8 +1000,17 @@ impl<'a> Gen<'a> {
     }
 
     fn at(&self, span: Span) -> String {
-        let (line, col) = self.src.pos(span.lo);
+        let (line, col) = (self.line_of(span), self.src.pos(span.lo).1);
+        let first = self.line_of(self.f.at);
+        if self.apart && line >= first {
+            return format!("rl_{}+{}, {col}", fn_name(self.f), line - first);
+        }
         format!("{line}, {col}")
+    }
+
+    /// The file goes above the line. The first file is 0, so its numbers stay as they are.
+    fn line_of(&self, span: Span) -> usize {
+        self.src.pos(span.lo).0 | self.src.file_of(span.lo).min(2047) << 20
     }
 
     /// Evaluates to a C expression that is cheap and safe to use later. If the
@@ -1197,7 +1253,7 @@ impl<'a> Gen<'a> {
                 let task_n = self.ty(&e.ty);
                 let ret_ty = &func.ret;
                 let rt = if *ret_ty == Ty::Nothing { "int".into() } else { self.ty(ret_ty) };
-                let id = self.next + 1;
+                let id = format!("{}_{}", fn_name(self.f), self.next + 1);
                 self.next += 1;
                 let arg_struct = format!("rev_spawn_args_{id}");
                 let mut fields = String::new();

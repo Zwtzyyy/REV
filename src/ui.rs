@@ -127,6 +127,12 @@ fn names(list: impl Iterator<Item = &'static str>) -> String {
 }
 
 impl Parser {
+    /// Tells one element from another. Counts from the start of the function, so
+    /// that a change above it does not make it a different element.
+    fn site(&self, span: Span) -> Expr {
+        int(self.home.1 << 30 | (span.lo.saturating_sub(self.home.0) as u64 & 0x3fff_ffff), span)
+    }
+
     /// `view name(params) { ... }` is a function that may hold elements.
     pub(crate) fn view(&mut self) -> Res<Func> {
         let outer = std::mem::replace(&mut self.place, Place { active: true, ..Place::default() });
@@ -326,7 +332,7 @@ impl Parser {
         if name == "slider" {
             range = [("min", 0), ("max", 1), ("step", 0)].map(|(n, or)| float(take(n).unwrap_or_else(|| int(or, span)))).into();
         }
-        let mut out = vec![run("view_begin", vec![int(code, span), int(span.lo as u64, span), key, label], span)];
+        let mut out = vec![run("view_begin", vec![int(code, span), self.site(span), key, label], span)];
         self.props(args, name, &[LAYOUT, LOOK], &mut out)?;
         if let Some(target) = bound {
             range.insert(0, target.clone());
@@ -395,7 +401,7 @@ impl Parser {
             self.expect("(", "and milliseconds, as in `on tick(500)`")?;
             let ms = self.expr()?;
             self.expect(")", "after the milliseconds")?;
-            call("view_tick", vec![int(start.lo as u64, start), float(ms)], ev.span)
+            call("view_tick", vec![self.site(start), float(ms)], ev.span)
         } else {
             let known = EVENTS.iter().find(|e| e.0 == ev.name);
             let Some(&(name, code)) = known else {

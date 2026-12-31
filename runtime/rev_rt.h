@@ -64,15 +64,16 @@ typedef struct L_rev_str {
     int64_t len, cap;
 } L_rev_str;
 
-static const char rev_file[];
+static const char *const rev_files[];
 
 /* ---- panics ---- */
 
 REV_COLD static void rev_panic(const char *msg, int line, int col) {
     fflush(stdout);
-    fprintf(stderr, "panic: %s\n  --> %s:%d:%d\n", msg, rev_file, line, col);
+    fprintf(stderr, "panic: %s\n  --> %s:%d:%d\n", msg, rev_files[line >> 20], line & 0xfffff, col);
     exit(101);
 }
+/* REV_PANIC_HOOK */
 REV_COLD static void rev_panic_index(int64_t i, int64_t len, int line, int col) {
     char buf[128];
     snprintf(buf, sizeof buf, "index %" PRId64 " is out of range for a list of length %" PRId64, i, len);

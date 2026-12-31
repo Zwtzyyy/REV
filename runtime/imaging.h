@@ -125,8 +125,7 @@ REV_API rev_str rev_ui_image_path(int64_t id,bool save,int line,int col) {
 }
 static int rev_adjust(int64_t x) { return x<-100 ? -100 : x>100 ? 100 : (int)x; }
 static unsigned char rev_clip(int x) { return (unsigned char)(x<0?0:x>255?255:x); }
-REV_API rev_str rev_image_grade(rev_str data,int64_t light,int64_t contrast,int64_t saturation,
-                               int64_t warmth,int line,int col) {
+REV_API rev_str rev_image_grade(rev_str data,int64_t light,int64_t contrast,int64_t saturation, int64_t warmth,int line,int col) {
     UINT w,h;
     const unsigned char *src=rev_frame(data,&w,&h,line,col);
     rev_str result=rev_frame_alloc(w,h);

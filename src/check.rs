@@ -527,6 +527,7 @@ impl Checker {
                 self.err(Diag::new("E0106", f.name.span, "extern functions can only return numbers, `bool`, `str`, or nothing"));
             }
             return Func {
+                at: f.name.span,
                 is_extern: true,
                 name: f.name.name.clone(),
                 params,
@@ -542,7 +543,7 @@ impl Checker {
                 .note(f.name.span, format!("promises to return {}", self.show(&ret)));
             self.err(d);
         }
-        Func { is_extern: false, name: f.name.name.clone(), params, ret, locals: std::mem::take(&mut self.locals), body }
+        Func { is_extern: false, at: f.name.span, name: f.name.name.clone(), params, ret, locals: std::mem::take(&mut self.locals), body }
     }
 
     fn find(&self, name: &str) -> Option<LocalId> {
@@ -1499,6 +1500,7 @@ impl Checker {
             }
             let compiled = Func {
                 is_extern: false,
+                at: gf.name.span,
                 name: mangled,
                 params: param_ids,
                 ret,

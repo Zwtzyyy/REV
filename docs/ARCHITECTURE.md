@@ -25,6 +25,7 @@ source -> lexer -> parser -> check -> own -> prove -> codegen -> C -> GCC/Clang 
 | `src/own.rs` | Moves, exclusive access, frozen loops |
 | `src/prove.rs` | Range analysis for eliminating redundant checks |
 | `src/codegen.rs` | Typed tree to C, including where values are freed |
+| `src/parts.rs` | Compiles only what an edit changed, for `run`, `test` and `inspect` |
 | `src/builtins.rs` | Table of library functions written in C |
 | `runtime/rev_rt.h` | Small runtime included in each program |
 | `src/main.rs` | Command line, runs the C compiler |
@@ -73,6 +74,7 @@ that is a Rev bug and the message says so.
 
 `cargo test` runs every file in:
 
+- `tests/parts.rs`: edits must never give an old result, nor compile too much
 - `tests/run`: must print exactly its `# expect:` lines
 - `tests/panic`: must exit with 101 and the `# panic:` text
 - `tests/fail`: must produce exactly its `# error: CODE @ LINE` list

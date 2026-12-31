@@ -40,21 +40,59 @@ impl Diag {
     }
 }
 
+/// The program's file and every file it imports, one after the other, so that a
+/// `Span` alone says which file it is in.
 pub struct Source {
     pub name: String,
     pub text: String,
     line_starts: Vec<usize>,
+    files: Vec<File>,
+}
+
+struct File {
+    name: String,
+    /// Where its text starts, and how many lines are before it.
+    start: usize,
+    lines: usize,
 }
 
 impl Source {
     pub fn new(name: String, text: String) -> Source {
-        let mut line_starts = vec![0];
-        line_starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        Source { name, text, line_starts }
+        let mut src = Source { name: name.clone(), text: String::new(), line_starts: vec![0], files: vec![] };
+        src.add(name, &text);
+        src
     }
 
-    /// 1-based line and column (in characters).
+    /// Adds an imported file and gives where its text starts.
+    pub fn add(&mut self, name: String, text: &str) -> usize {
+        if !self.files.is_empty() {
+            // Also keeps the end of one file apart from the start of the next.
+            self.text.push('\n');
+            self.line_starts.push(self.text.len());
+        }
+        let start = self.text.len();
+        self.files.push(File { name, start, lines: self.line_starts.len() - 1 });
+        self.text.push_str(text);
+        self.line_starts.extend(text.match_indices('\n').map(|(i, _)| start + i + 1));
+        start
+    }
+
+    pub fn file_names(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|f| f.name.as_str())
+    }
+
+    pub fn file_of(&self, at: usize) -> usize {
+        self.files.partition_point(|f| f.start <= at) - 1
+    }
+
+    /// 1-based line in its own file, and column (in characters).
     pub fn pos(&self, at: usize) -> (usize, usize) {
+        let (line, col) = self.place(at);
+        (line - self.files[self.file_of(at)].lines, col)
+    }
+
+    /// The same, but counting the lines of all files.
+    fn place(&self, at: usize) -> (usize, usize) {
         let line = self.line_starts.partition_point(|&s| s <= at);
         let start = self.line_starts[line - 1];
         (line, self.text[start..at].chars().count() + 1)
@@ -82,7 +120,9 @@ impl Source {
         let items = diagnostics.iter().map(|d| {
             let location = if self.text.get(d.span.lo..d.span.hi).is_some() {
                 let (line, col) = self.pos(d.span.lo);
-                format!(r#""line":{line},"column":{col},"start":{},"end":{}"#, d.span.lo, d.span.hi)
+                let file = &self.files[self.file_of(d.span.lo)];
+                let name = if file.start == 0 { String::new() } else { format!(r#""file":{},"#, quote(&file.name)) };
+                format!(r#"{name}"line":{line},"column":{col},"start":{},"end":{}"#, d.span.lo - file.start, d.span.hi - file.start)
             } else {
                 String::from(r#""line":null,"column":null,"start":null,"end":null"#)
             };
@@ -96,16 +136,24 @@ impl Source {
         let (line, col) = self.pos(d.span.lo);
         let mut marks = vec![(d.span, '^', d.label.as_str())];
         marks.extend(d.notes.iter().map(|(s, m)| (*s, '-', m.as_str())));
-        marks.sort_by_key(|m| self.pos(m.0.lo).0);
+        marks.sort_by_key(|m| self.place(m.0.lo).0);
+        let mut file = self.file_of(d.span.lo);
+        // What the error itself is about comes before notes on other files.
+        marks.sort_by_key(|m| self.file_of(m.0.lo) != file);
         let width = marks.iter().map(|m| self.pos(m.0.lo).0.to_string().len()).max().unwrap();
         let pad = " ".repeat(width);
-        let mut out = format!("error[{}]: {}\n{pad}--> {}:{line}:{col}\n{pad} |\n", d.code, d.msg, self.name);
+        let mut out = format!("error[{}]: {}\n{pad}--> {}:{line}:{col}\n{pad} |\n", d.code, d.msg, self.files[file].name);
         let mut last = 0;
         for (span, ch, text) in marks {
-            let (l, c) = self.pos(span.lo);
+            let (l, c) = self.place(span.lo);
             let src = self.line(l).replace('\t', " ");
+            let (shown, now) = (self.pos(span.lo).0, self.file_of(span.lo));
+            if now != file {
+                file = now;
+                out += &format!("{pad}--> {}:{shown}:{c}\n{pad} |\n", self.files[file].name);
+            }
             if l != last {
-                out += &format!("{l:>width$} | {src}\n");
+                out += &format!("{shown:>width$} | {src}\n");
                 last = l;
             }
             let room = (src.chars().count() + 1).saturating_sub(c).max(1);
@@ -119,6 +167,11 @@ impl Source {
         }
         out
     }
+}
+
+/// A number for some bytes that is the same on every run (FNV-1a).
+pub fn number(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 /// Finds the closest name, for "did you mean" hints.

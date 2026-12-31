@@ -13,6 +13,8 @@ pub struct Parser {
     depth: usize,
     diags: Vec<Diag>,
     pub(crate) place: crate::ui::Place,
+    /// The function being read: where it starts and a number made of its name.
+    pub(crate) home: (usize, u64),
 }
 
 /// The error has already been recorded; the caller should recover.
@@ -20,7 +22,7 @@ pub(crate) struct Failed;
 pub(crate) type Res<T> = Result<T, Failed>;
 
 pub fn parse(toks: Vec<Token>) -> (Program, Vec<Diag>) {
-    let mut p = Parser { toks, i: 0, depth: 0, diags: vec![], place: Default::default() };
+    let mut p = Parser { toks, i: 0, depth: 0, diags: vec![], place: Default::default(), home: (0, 0) };
     let mut prog = Program::default();
     loop {
         p.skip_newlines();
@@ -211,6 +213,7 @@ impl Parser {
             self.bump();
         }
         let name = self.ident("a function name")?;
+        self.home = (name.span.lo, crate::diag::number(name.name.as_bytes()) & 0xffff_ffff);
         let type_params = self.type_params()?;
         self.expect("(", "after the function name")?;
         let mut params = vec![];

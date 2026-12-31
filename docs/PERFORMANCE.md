@@ -89,6 +89,22 @@ again when the engine, the options or the C compiler change. On 31 December 2026
 `examples/motion.rev` went from 5.6 to 0.85 seconds. `--checked` and `--native` still
 compile everything together.
 
+On Windows, `rev run`, `rev test` and `rev inspect` also cut the program itself into
+parts and compile only the parts that an edit changed. Time until the program is
+ready to start, on the same day and computer:
+
+| Change | `examples/motion.rev` | An app of 11 parts |
+|---|---|---|
+| Nothing | 2 ms | 6 ms |
+| A line added at the top | 0.22 s | 0.23 s |
+| One number in a view | 0.49 to 0.53 s | 0.51 to 0.59 s |
+
+About 0.14 s of each compile is GCC starting, and linking takes about 0.15 s. Windows
+took up to a further 1.3 s to start a program file it had not seen before.
+A program built from parts can be slower, as GCC cannot optimise across them: from 0
+to 60% in seven programs under `bench/`. Use `rev build` for programs you give to
+others and for benchmarks. `REV_PARTS=1` shows what was compiled.
+
 ## Windows UI memory budget
 
 Target below 45,000,000 bytes for both peak private commit and summed

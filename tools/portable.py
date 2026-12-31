@@ -101,7 +101,12 @@ def main():
         env.pop("REV_CC", None)
         for command in [["build", source, "-o", OUT.parent / "warm.exe"], ["inspect", source]]:
             subprocess.run([OUT / "rev.exe", *command], env=env, check=True, capture_output=True)
+        # The same for `rev run`, without opening the window.
+        subprocess.run([OUT / "rev.exe", "run", source], env={**env, "REV_PARTS": "only"}, check=True, capture_output=True)
         source.unlink()
+    shutil.rmtree(OUT / "engine/apps")
+    for p in (OUT / "engine").glob("gcc-*.txt"):
+        p.unlink()
     (OUT.parent / "warm.exe").unlink()
     for name in ["LICENSE", "README.md", "docs/UI.md", "docs/SPEC.md", "examples/tour.rev", "examples/motion.rev"]:
         copy(ROOT / name, OUT / name)

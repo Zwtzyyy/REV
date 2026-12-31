@@ -51,6 +51,19 @@ pub struct Lexer<'a> {
     pub diags: Vec<Diag>,
 }
 
+/// Moves tokens to where their file starts among all files.
+pub fn shift(toks: &mut [Token], by: usize) {
+    for t in toks {
+        t.span.lo += by;
+        t.span.hi += by;
+        if let Tok::Str(parts) = &mut t.tok {
+            for p in parts {
+                if let StrPart::Expr(inner) = p { shift(inner, by); }
+            }
+        }
+    }
+}
+
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Diag>) {
     let mut lx = Lexer { src, pos: 0, depth: 0, diags: vec![] };
     if src.starts_with('\u{feff}') {

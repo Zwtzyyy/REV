@@ -23,6 +23,7 @@ fn rev(args: &[&str], file: &Path, input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rev"))
         .args(args)
         .arg(file)
+        .env("REV_PARTS", "1")
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -70,6 +71,33 @@ fn programs_print_what_they_should() {
         let (got, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         if o.status.code() != Some(0) || got != want {
             return Err(format!("exit {:?}\nwanted:\n{want}\ngot:\n{got}\n{err}", o.status.code()));
+        }
+        Ok(())
+    });
+}
+
+/// The same programs built from parts, as `rev run` does. Each one must really
+/// have been built that way.
+#[cfg(windows)]
+#[test]
+fn programs_work_built_from_parts() {
+    each("run", |p, text| {
+        let want: String = marks(text, "expect").iter().map(|l| format!("{l}\n")).collect();
+        let o = rev(&["run"], p, &marks(text, "input").iter().map(|l| format!("{l}\n")).collect::<String>());
+        let (got, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        if o.status.code() != Some(0) || got != want || !err.contains("parts: ready") && !err.contains("parts: nothing changed") {
+            return Err(format!("exit {:?}\nwanted:\n{want}\ngot:\n{got}\n{err}", o.status.code()));
+        }
+        Ok(())
+    });
+    each("panic", |p, text| {
+        let want = marks(text, "panic").concat();
+        let line = text.lines().position(|l| l.contains("# panic:")).unwrap() + 1;
+        let o = rev(&["run"], p, "");
+        let err = String::from_utf8_lossy(&o.stderr).to_string();
+        let at = format!("{}:{line}:", p.file_name().unwrap().to_str().unwrap());
+        if o.status.code() != Some(101) || !err.contains(&format!("panic: {want}\n")) || !err.contains(&at) || !err.contains("parts: ") {
+            return Err(format!("exit {:?}, wanted `{want}` at line {line}\n{err}", o.status.code()));
         }
         Ok(())
     });

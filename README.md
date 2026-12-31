@@ -68,8 +68,8 @@ target/release/rev.exe run hello/main.rev
 target/release/rev.exe test hello/main.rev
 ```
 
-The first app takes several seconds to build. After that REV reuses its compiled
-drawing engine and builds take about one second.
+The first app takes several seconds to build. After that `rev build` takes about one
+second, and `rev run` compiles only the parts you changed, in about half a second.
 
 `python tools/portable.py` packs REV and the parts of GCC it needs into a folder of
 about 95 MB that runs on a PC with nothing installed.

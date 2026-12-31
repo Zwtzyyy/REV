@@ -122,8 +122,7 @@ REV_API rev_str rev_gpu_device(int line,int col) {
 #endif
     return (rev_str){0};
 }
-REV_API bool rev_render_julia(int64_t w,int64_t h,int64_t a,int64_t b,int64_t tone,bool gpu,
-                             rev_str *out,int line,int col) {
+REV_API bool rev_render_julia(int64_t w,int64_t h,int64_t a,int64_t b,int64_t tone,bool gpu, rev_str *out,int line,int col) {
     if(w<1 || w>4096 || h<1 || h>4096 || a < -8192 || a>8192 || b < -8192 || b>8192 || tone<0 || tone>2){
         *out=rev_from_cstr("invalid Julia dimensions, coordinates or palette");
         return false;
