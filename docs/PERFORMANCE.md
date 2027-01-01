@@ -44,20 +44,23 @@ builds, G++ -O3 with static linkage on Windows and rustc opt-level=3 with
 symbols stripped. For the larger C++ suite use python bench/bench.py 5,
 which reports the fastest run instead of the median.
 
-Result of `python bench/bench.py 7` on 31 December 2026. A ratio below 1 means
-REV was faster:
+Two runs of `python bench/bench.py 7` on 1 January 2027, on a Ryzen 9 7900X. Each line
+is the better of the two for each language. A ratio below 1 means REV was faster:
 
 ```text
              Rev s   C++ s  ratio   Rev MB   C++ MB   Rev KB   C++ KB   (time, peak memory, file size)
-collatz      0.331   0.295   1.12      4.3      4.3       20       46
-fib          0.010   0.412   0.02      4.3      4.3       23       47
-join         0.087   0.189   0.46     24.7     52.5       24      236
-matmul       0.105   0.128   0.82     30.0     29.3       24      232
-nbody        0.414   0.445   0.93      4.4      4.4       24      163
-replace      0.021   0.053   0.41     11.7     12.6       24      231
-sieve        0.185   0.200   0.93     53.8     72.0       20      231
-strings      0.116   0.271   0.43    144.0    309.6       22      235
+collatz      0.339   0.304   1.12      4.3      4.3       20       46
+fib          0.010   0.401   0.02      4.3      4.3       23       47
+join         0.079   0.174   0.45     24.7     52.5       24      236
+matmul       0.101   0.123   0.82     30.0     29.4       24      232
+nbody        0.408   0.435   0.94      4.4      4.4       24      163
+replace      0.021   0.050   0.42     11.7     12.6       24      231
+sieve        0.163   0.177   0.92     53.8     72.0       20      231
+strings      0.118   0.279   0.42    144.0    309.6       22      235
 ```
+
+`python bench/compare.py` on the same day, median of five runs: replacing text took REV
+22.85, C++ 53.37 and Rust 49.84 ms. Collatz took REV 341.49, C++ 304.41 and Rust 271.22 ms.
 
 Do not count `fib`. Both programs make the same calls, but GCC happens to notice in
 one of them that most of the calls repeat, and skips them. That is luck, not speed.

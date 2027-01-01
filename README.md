@@ -58,9 +58,90 @@ stays open.
 are caught, by the compiler where it can prove them and by a check where it cannot.
 There are no lifetimes to write.
 
-**It is fast anyway.** With those checks on, REV beats the same program in C++ in six
-of the seven benchmarks we count and is 12% slower in the seventh. The C++ is written
-the ordinary way, not tuned by hand. [Code, numbers and what they do not show](docs/PERFORMANCE.md).
+**It is fast anyway.** With those checks on, REV beats ordinary C++ in six of the seven
+benchmarks below.
+
+## Compared with C++
+
+The same small programs in both languages, built with the same GCC 16.2 at `-O3` on a
+Ryzen 9 7900X with Windows 11. Best of 14 runs on 1 January 2027, lower is better:
+
+| | REV | C++ | | REV memory | C++ memory |
+|---|---:|---:|---|---:|---:|
+| Replace text | **21 ms** | 50 ms | 2.4× faster | **11.7 MB** | 12.6 MB |
+| Build 3 million strings | **118 ms** | 279 ms | 2.4× faster | **144 MB** | 310 MB |
+| Join 500,000 names | **79 ms** | 174 ms | 2.2× faster | **24.7 MB** | 52.5 MB |
+| Multiply matrices | **101 ms** | 123 ms | 1.2× faster | 30.0 MB | **29.4 MB** |
+| Find primes (sieve) | **163 ms** | 177 ms | 1.1× faster | **53.8 MB** | 72.0 MB |
+| Simulate planets (n-body) | **408 ms** | 435 ms | 1.1× faster | 4.4 MB | 4.4 MB |
+| Collatz (whole numbers) | 339 ms | **304 ms** | 12% slower | 4.3 MB | 4.3 MB |
+
+REV loses Collatz because it checks every addition for overflow and C++ does not.
+
+The REV programs are 20 to 24 KB. The C++ ones are 46 to 236 KB, as they carry the C++
+library inside so that they also run on any PC.
+
+Here is the join benchmark in full. REV:
+
+```rev
+fn main() {
+    var names: [str] = []
+    for i in 0..500000 { names.push("track-{i}.flac") }
+    var total = 0
+    for i in 0..24 {
+        let catalog = join(names, "\n")
+        total += len(catalog)
+    }
+    print(total)
+}
+```
+
+C++:
+
+```cpp
+#include <cstdio>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<std::string> names;
+    for (int i = 0; i < 500000; ++i)
+        names.push_back("track-" + std::to_string(i) + ".flac");
+    long long total = 0;
+    for (int i = 0; i < 24; ++i) {
+        size_t bytes = names.size() - 1;
+        for (const auto& name : names) bytes += name.size();
+        std::string catalog;
+        catalog.reserve(bytes);
+        for (const auto& name : names) {
+            if (!catalog.empty()) catalog += '\n';
+            catalog += name;
+        }
+        total += catalog.size();
+    }
+    std::printf("%lld\n", total);
+}
+```
+
+What you get without adding anything:
+
+| | REV | C++ |
+|---|---|---|
+| Number overflow | Stops with the line | Undefined for signed numbers |
+| Bad list index | Stops with the line | Undefined with `[]` |
+| Use after a move | Does not compile | Compiles |
+| Windows, text and animation | In the language | Pick a library |
+| Tests | In the language | Pick a library |
+| Libraries, tools and experts | Very few, it is new | Decades of them |
+| Platforms | Windows and Linux on x64 | Nearly everything |
+
+**Be fair to C++.** These are small programs written the ordinary way, and a C++ expert
+could make most of the C++ ones faster. They show what each language gives you without
+that work, not that REV wins everywhere. Rust is also faster than REV on Collatz (271
+against 341 ms) and slower on replacing text (50 against 23 ms).
+
+Run them yourself with `python bench/bench.py 7`. The code is in [`bench/`](bench), and
+[the performance notes](docs/PERFORMANCE.md) explain the one result we leave out.
 
 ## Try it on Windows x64
 
